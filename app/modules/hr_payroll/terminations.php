@@ -11,8 +11,7 @@ $breadcrumbCategory = 'SDM & Penggajian';
 $db = getDbConnection();
 $user = currentUser();
 
-requireRole(['Administrator', 'admin', 'HR / Payroll', 'hr', 'Supervisor / Manajer', 'manager', 'manajer', 'Finance/Treasury', 'finance']);
-
+requireRole(['Administrator', 'admin', 'HR / Payroll', 'hr', 'Supervisor / Manajer', 'manager', 'manajer', 'Finance/Treasury', 'finance', 'payroll', 'umum_it']);
 // -----------------------------------------------------------------------------
 // POST HANDLER: APPROVE / REJECT / CREATE TERMINATION
 // -----------------------------------------------------------------------------
