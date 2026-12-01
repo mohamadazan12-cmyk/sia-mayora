@@ -16,7 +16,7 @@ $selectedPeriodId = (int)($_GET['period_id'] ?? 0);
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_create_period'])) {
     requireCsrf();
 
-    if (!hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr'])) {
+    if (!hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr', 'payroll'])) {
         setFlash('error', 'Akses ditolak.');
         header('Location: index.php?page=hr_payroll/payroll');
         exit;
@@ -234,7 +234,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_submit_finance
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_reset_calculation'])) {
     requireCsrf();
 
-    if (!hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr'])) {
+    if (!hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr', 'payroll'])) {
         setFlash('error', 'Akses ditolak: Hanya administrator atau HR yang berwenang mereset kalkulasi penggajian.');
         header('Location: index.php?page=hr_payroll/payroll');
         exit;
@@ -285,7 +285,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_reset_calculat
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_delete_period'])) {
     requireCsrf();
 
-    if (!hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr'])) {
+    if (!hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr', 'payroll'])) {
         setFlash('error', 'Akses ditolak: Hanya administrator atau HR yang berwenang menghapus periode penggajian.');
         header('Location: index.php?page=hr_payroll/payroll');
         exit;
@@ -504,7 +504,7 @@ include __DIR__ . '/../../includes/header.php';
         </form>
 
         <!-- Create New Period Collapsible -->
-        <?php if (hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr'])): ?>
+        <?php if (hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr', 'payroll'])): ?>
             <details style="position:relative;">
                 <summary class="btn btn-primary" style="cursor:pointer; list-style:none;">
                     + Buat Periode Gaji Baru
@@ -601,7 +601,7 @@ include __DIR__ . '/../../includes/header.php';
                     </form>
                 <?php endif; ?>
 
-                <?php if (in_array($selectedPeriod['status'], ['review', 'pending_finance']) && hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr'])): ?>
+                <?php if (in_array($selectedPeriod['status'], ['review', 'pending_finance']) && hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr', 'payroll'])): ?>
                     <form action="index.php?page=hr_payroll/payroll" method="POST" onsubmit="return confirm('Reset hasil kalkulasi gaji periode ini? Seluruh rincian gaji karyawan akan dihapus dan status kembali ke Draft.');">
                         <?= csrfField() ?>
                         <input type="hidden" name="action_reset_calculation" value="1">
@@ -618,7 +618,7 @@ include __DIR__ . '/../../includes/header.php';
                     </button>
                 <?php endif; ?>
 
-                <?php if (in_array($selectedPeriod['status'], ['draft', 'review']) && hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr'])): ?>
+                <?php if (in_array($selectedPeriod['status'], ['draft', 'review']) && hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr', 'payroll'])): ?>
                     <button type="button" class="btn btn-outline-danger" onclick="openDeletePeriodModal(<?= $selectedPeriod['id'] ?>, '<?= htmlspecialchars(addslashes($selectedPeriod['period_code'])) ?>')">
                         🗑️ Hapus Periode
                     </button>
