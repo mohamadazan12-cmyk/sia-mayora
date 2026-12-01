@@ -36,6 +36,27 @@ function currentUser() {
 }
 
 /**
+ * ID data karyawan milik akun yang sedang login (null bila akun belum terhubung).
+ * Dipakai oleh semua halaman Layanan Saya.
+ */
+function currentEmployeeId() {
+    static $cache = [];
+    $user = currentUser();
+    if (!$user) {
+        return null;
+    }
+    $uid = (int)$user['id'];
+    if (!array_key_exists($uid, $cache)) {
+        $stmt = getDbConnection()->prepare("SELECT id FROM employees WHERE user_id = :uid AND status = 'active' LIMIT 1");
+        $stmt->execute([':uid' => $uid]);
+        $id = $stmt->fetchColumn();
+        $cache[$uid] = $id ? (int)$id : null;
+    }
+    return $cache[$uid];
+}
+
+
+/**
  * Check if the current user has any of the specified roles
  * @param array|string $roles Role name(s) or role code(s)
  */
@@ -242,10 +263,14 @@ function enforcePageAccess($page) {
             return true;
         }
         // Staff role can only access their own dashboard
-        $roleToDashboard = [
+               $roleToDashboard = [
             'pembelian' => 'purchasing',
             'produksi'  => 'ppic',
             'manajer'   => 'manager',
+            'atasan'    => 'karyawan',
+            'payroll'   => 'karyawan',
+            'akuntansi' => 'karyawan',
+            'umum_it'   => 'karyawan',
         ];
         $expectedDashboard = $roleToDashboard[$roleCode] ?? $roleCode;
         if ($subpage !== $expectedDashboard && $subpage !== $roleCode) {
@@ -264,6 +289,11 @@ function enforcePageAccess($page) {
         return true;
     }
 
+        // Layanan mandiri: halaman ini selalu memakai data karyawan milik akun yang login
+    if ($module === 'hr_payroll' && in_array($subpage, ['my_attendance', 'my_requests', 'my_payslip'], true)) {
+        return true;
+    }
+    
     // 3. Manager has access to all operational modules
     if ($roleCode === 'manager' || $roleCode === 'manajer') {
         return true;
@@ -328,6 +358,33 @@ function enforcePageAccess($page) {
             denyAccess($page, 'Petugas HR & Payroll hanya berwenang mengakses modul Sumber Daya Manusia dan Penggajian.');
             break;
 
+                case 'karyawan':
+            // Karyawan hanya memakai Layanan Saya (sudah diizinkan di atas)
+            denyAccess($page, 'Karyawan hanya dapat membuka Presensi, Pengajuan, dan Slip Gaji milik sendiri.');
+            break;
+
+        case 'atasan':
+            if ($module === 'hr_payroll' && in_array($subpage, ['leave_overtime', 'mutations', 'trainings'], true)) return true;
+            denyAccess($page, 'Atasan Langsung hanya berwenang mengakses validasi kehadiran/lembur, usulan mutasi, dan pelatihan.');
+            break;
+
+        case 'payroll':
+            if ($module === 'hr_payroll' && in_array($subpage, ['payroll', 'payslips', 'terminations'], true)) return true;
+            denyAccess($page, 'Staff Payroll hanya berwenang mengakses Hitung Gaji, Slip Gaji, dan Hak Akhir.');
+            break;
+
+        case 'akuntansi':
+            if ($module === 'reports' && in_array($subpage, ['journals', 'index', ''], true)) return true;
+            if ($module === 'hr_payroll' && $subpage === 'reports') return true;
+            if ($module === 'master_data' && $subpage === 'accounts') return true;
+            denyAccess($page, 'Staff Akuntansi hanya berwenang mengakses Jurnal, Buku Besar, dan Laporan.');
+            break;
+
+        case 'umum_it':
+            if ($module === 'hr_payroll' && $subpage === 'terminations') return true;
+            denyAccess($page, 'Bagian Umum/IT hanya berwenang mengakses Clearance Pensiun/PHK.');
+            break;
+        
         default:
             denyAccess($page, 'Peran Anda tidak memiliki izin untuk membuka modul ini.');
             break;
