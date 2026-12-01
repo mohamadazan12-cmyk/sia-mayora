@@ -21,6 +21,11 @@ $dashboardMap = [
     'hr'         => 'hr',
     'manager'    => 'manager',
     'manajer'    => 'manager',      // role_code DB = manajer
+    'karyawan'   => 'karyawan',
+    'atasan'     => 'karyawan',
+    'payroll'    => 'karyawan',
+    'akuntansi'  => 'karyawan',
+    'umum_it'    => 'karyawan',
 ];
 
 $target = $dashboardMap[$roleCode] ?? 'admin';
