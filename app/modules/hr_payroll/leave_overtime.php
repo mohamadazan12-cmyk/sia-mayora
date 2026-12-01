@@ -18,6 +18,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_create_request
     requireCsrf();
 
     $empId = (int)($_POST['employee_id'] ?? 0);
+    if (($user['role_code'] ?? '') !== 'admin') {
+    $empId = (int)currentEmployeeId(); // selain admin hanya boleh untuk diri sendiri
+    }
     $reqType = trim($_POST['request_type'] ?? 'cuti');
     $startDate = trim($_POST['start_date'] ?? date('Y-m-d'));
     $endDate = trim($_POST['end_date'] ?? $startDate);
@@ -82,8 +85,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_create_request
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_decide_request'])) {
     requireCsrf();
 
-    if (!hasRole(['Administrator', 'HR/Payroll', 'HR / Payroll', 'Supervisor/Manajer', 'Supervisor / Manajer', 'admin', 'hr', 'manajer', 'manager'])) {
-        setFlash('error', 'Hanya manajer atau tim HR yang berwenang memproses persetujuan cuti/lembur.');
+    if (!hasRole(['Administrator', 'Supervisor/Manajer', 'Supervisor / Manajer', 'Atasan Langsung', 'admin', 'atasan', 'manajer', 'manager'])) {
+        setFlash('error', 'Hanya atasan langsung atau manajer yang berwenang memproses persetujuan cuti/lembur.');
         header('Location: index.php?page=hr_payroll/leave_overtime');
         exit;
     }
@@ -98,6 +101,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_decide_request
         $stmtReq = $db->prepare("SELECT * FROM leave_overtime_requests WHERE id = :id FOR UPDATE");
         $stmtReq->execute([':id' => $reqId]);
         $req = $stmtReq->fetch();
+
+        if ($req && currentEmployeeId() !== null && (int)$req['employee_id'] === currentEmployeeId()) {
+            throw new Exception('Anda tidak dapat menyetujui atau menolak pengajuan Anda sendiri.');
+        }
 
         if (!$req || $req['status'] !== 'pending') {
             throw new Exception('Permintaan tidak ditemukan atau sudah diproses.');
@@ -115,21 +122,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_decide_request
             ]);
 
             // Sync with attendance_records:
-            if ($req['request_type'] === 'cuti') {
-                // Mark attendance as 'cuti' for the date range
+                if (in_array($req['request_type'], ['cuti', 'izin'], true)) {
+                // Mark attendance ('cuti' atau 'izin') for the date range
                 $cur = strtotime($req['start_date']);
                 $end = strtotime($req['end_date']);
                 while ($cur <= $end) {
                     $dStr = date('Y-m-d', $cur);
                     $db->prepare("
                         INSERT INTO attendance_records (employee_id, attendance_date, status, notes, created_by, created_at)
-                        VALUES (:emp_id, :att_date, 'cuti', :notes, :uid, NOW())
-                        ON DUPLICATE KEY UPDATE status = 'cuti', notes = CONCAT_WS(' | ', notes, 'Cuti resmi disetujui'), updated_at = NOW()
+                        VALUES (:emp_id, :att_date, :att_status, :notes, :uid, NOW())
+                        ON DUPLICATE KEY UPDATE status = :att_status2, notes = CONCAT_WS(' | ', notes, 'Pengajuan disetujui'), updated_at = NOW()
                     ")->execute([
-                        ':emp_id'   => $req['employee_id'],
-                        ':att_date' => $dStr,
-                        ':notes'    => "Cuti disetujui ({$req['request_number']})",
-                        ':uid'      => $user['id'],
+                        ':emp_id'     => $req['employee_id'],
+                        ':att_date'   => $dStr,
+                        ':att_status' => $req['request_type'],   // 'cuti' atau 'izin'
+                        ':att_status2' => $req['request_type'],
+                        ':notes'      => ucfirst($req['request_type']) . " disetujui ({$req['request_number']})",
+                        ':uid'        => $user['id'],
                     ]);
                     $cur = strtotime('+1 day', $cur);
                 }
@@ -138,11 +147,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_decide_request
                 $db->prepare("
                     INSERT INTO attendance_records (employee_id, attendance_date, status, overtime_hours, notes, created_by, created_at)
                     VALUES (:emp_id, :att_date, 'hadir', :ot, :notes, :uid, NOW())
-                    ON DUPLICATE KEY UPDATE overtime_hours = overtime_hours + :ot, notes = CONCAT_WS(' | ', notes, 'Lembur disetujui'), updated_at = NOW()
+                    ON DUPLICATE KEY UPDATE overtime_hours = overtime_hours + :ot2, notes = CONCAT_WS(' | ', notes, 'Lembur disetujui'), updated_at = NOW()
                 ")->execute([
                     ':emp_id'   => $req['employee_id'],
                     ':att_date' => $req['start_date'],
                     ':ot'       => $req['hours'],
+                    ':ot2'      => $req['hours'],
                     ':notes'    => "Lembur disetujui ({$req['request_number']})",
                     ':uid'      => $user['id'],
                 ]);
@@ -204,7 +214,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel_request
         }
 
         // Check permission
-        $canCancel = hasRole(['Administrator', 'HR/Payroll', 'HR / Payroll', 'Supervisor/Manajer', 'Supervisor / Manajer', 'admin', 'hr', 'manajer', 'manager']) || ($req['created_by'] == $user['id']);
+        $canCancel = hasRole(['Administrator', 'Supervisor/Manajer', 'Supervisor / Manajer', 'Atasan Langsung', 'admin', 'atasan', 'manajer', 'manager']) || ($req['created_by'] == $user['id']);
         if (!$canCancel) {
             throw new Exception('Anda tidak memiliki izin untuk membatalkan pengajuan ini.');
         }
@@ -231,7 +241,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel_request
                 throw new Exception("Pengajuan {$req['request_number']} tidak dapat dibatalkan karena periode penggajian ({$closedPeriod}) untuk tanggal terkait sudah disetujui / ditransfer.");
             }
 
-            if ($req['request_type'] === 'cuti') {
+                if (in_array($req['request_type'], ['cuti', 'izin'], true)) {
                 $cur = strtotime($req['start_date']);
                 $end = strtotime($req['end_date']);
                 while ($cur <= $end) {
@@ -345,6 +355,7 @@ include __DIR__ . '/../../includes/header.php';
     </div>
 </div>
 
+<?php if (($user['role_code'] ?? '') === 'admin'): ?>
 <!-- Submit New Request Collapsible -->
 <div class="card mb-4">
     <details>
@@ -399,6 +410,7 @@ include __DIR__ . '/../../includes/header.php';
         </div>
     </details>
 </div>
+<?php endif; ?>
 
 <!-- Filter Bar -->
 <form action="index.php" method="GET" class="filter-bar">
@@ -406,7 +418,8 @@ include __DIR__ . '/../../includes/header.php';
     <div class="filter-group">
         <select name="type">
             <option value="">-- Semua Jenis Pengajuan --</option>
-            <option value="cuti" <?= $typeFilter === 'cuti' ? 'selected' : '' ?>>Cuti / Izin</option>
+            <option value="cuti" <?= $typeFilter === 'cuti' ? 'selected' : '' ?>>Cuti</option>
+            <option value="izin" <?= $typeFilter === 'izin' ? 'selected' : '' ?>>Izin</option>
             <option value="lembur" <?= $typeFilter === 'lembur' ? 'selected' : '' ?>>Lembur (SPKL)</option>
         </select>
     </div>
@@ -464,13 +477,15 @@ include __DIR__ . '/../../includes/header.php';
                                 <td>
                                     <?php if ($req['request_type'] === 'cuti'): ?>
                                         <span class="badge" style="background:#e0f2fe; color:#0369a1;">🏖️ Cuti</span>
+                                    <?php elseif ($req['request_type'] === 'izin'): ?>
+                                        <span class="badge" style="background:#ede9fe; color:#6d28d9;">📝 Izin</span>
                                     <?php else: ?>
                                         <span class="badge" style="background:#fef3c7; color:#b45309;">⏱️ Lembur</span>
                                     <?php endif; ?>
                                 </td>
                                 <td>
                                     <?= formatDate($req['start_date']) ?>
-                                    <?php if ($req['start_date'] !== $req['end_date'] && $req['request_type'] === 'cuti'): ?>
+                                    <?php if ($req['start_date'] !== $req['end_date'] && in_array($req['request_type'], ['cuti', 'izin'], true)): ?>
                                         s/d <?= formatDate($req['end_date']) ?>
                                     <?php endif; ?>
                                 </td>
@@ -507,8 +522,7 @@ include __DIR__ . '/../../includes/header.php';
                                         👁️ Detail
                                     </button>
 
-                                    <?php if ($req['status'] === 'pending' && hasRole(['Administrator', 'HR/Payroll', 'HR / Payroll', 'Supervisor/Manajer', 'Supervisor / Manajer', 'admin', 'hr', 'manajer', 'manager'])): ?>
-                                        <details style="display:inline-block; text-align:left;">
+<?php if ($req['status'] === 'pending' && hasRole(['Administrator', 'Supervisor/Manajer', 'Supervisor / Manajer', 'Atasan Langsung', 'admin', 'atasan', 'manajer', 'manager']) && (int)$req['employee_id'] !== (int)currentEmployeeId()): ?>                                        <details style="display:inline-block; text-align:left;">
                                             <summary class="btn btn-sm btn-primary" style="cursor:pointer; list-style:none;">
                                                 Otorisasi &darr;
                                             </summary>
@@ -537,7 +551,7 @@ include __DIR__ . '/../../includes/header.php';
 
                                     <?php 
                                     $canCancelRow = in_array($req['status'], ['pending', 'approved']) && 
-                                                    (hasRole(['Administrator', 'HR/Payroll', 'HR / Payroll', 'Supervisor/Manajer', 'Supervisor / Manajer', 'admin', 'hr', 'manajer', 'manager']) || $req['created_by'] == $user['id']);
+                                                    (hasRole(['Administrator', 'Supervisor/Manajer', 'Supervisor / Manajer', 'Atasan Langsung', 'admin', 'atasan', 'manajer', 'manager']) || $req['created_by'] == $user['id']);
                                     ?>
                                     <?php if ($canCancelRow): ?>
                                         <button type="button" class="btn btn-sm btn-danger" onclick="openCancelModal(<?= (int)$req['id'] ?>, '<?= htmlspecialchars(addslashes($req['request_number'])) ?>', '<?= htmlspecialchars(addslashes($req['employee_name'])) ?>', '<?= $req['status'] ?>', '<?= $req['request_type'] ?>')">
@@ -642,8 +656,8 @@ include __DIR__ . '/../../includes/header.php';
 function openDetailModal(data) {
     document.getElementById('dtl-req-number').textContent = data.request_number;
     const typeEl = document.getElementById('dtl-req-type');
-    if (data.request_type === 'cuti') {
-        typeEl.textContent = '🏖️ Cuti Tahunan / Izin';
+    if (data.request_type === 'cuti' || data.request_type === 'izin') {
+        typeEl.textContent = (data.request_type === 'izin') ? '📝 Izin' : '🏖️ Cuti Tahunan';
         typeEl.style.background = '#e0f2fe';
         typeEl.style.color = '#0369a1';
     } else {
@@ -656,7 +670,7 @@ function openDetailModal(data) {
     document.getElementById('dtl-emp-code').textContent = 'NIK: ' + data.employee_code;
     document.getElementById('dtl-dept-pos').textContent = data.department + ' - ' + data.position;
     
-    if (data.request_type === 'cuti') {
+    if (data.request_type === 'cuti' || data.request_type === 'izin') {
         document.getElementById('dtl-dates').textContent = data.start_date + (data.start_date !== data.end_date ? ' s/d ' + data.end_date : '');
         document.getElementById('dtl-duration').textContent = 'Hari Kerja Cuti';
     } else {
