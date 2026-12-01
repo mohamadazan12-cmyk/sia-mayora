@@ -12,10 +12,13 @@ $roleDashboardMap = [
     'pembelian' => 'purchasing',
     'produksi'  => 'ppic',
     'manajer'   => 'manager',
+    'atasan'    => 'karyawan',
+    'payroll'   => 'karyawan',
+    'akuntansi' => 'karyawan',
+    'umum_it'   => 'karyawan',
 ];
 $roleDashboardCode = $roleDashboardMap[$roleCode] ?? $roleCode;
-$validDashboards = ['admin', 'purchasing', 'ppic', 'penjualan', 'gudang', 'qc', 'finance', 'hr', 'manager'];
-$dashboardHref = in_array($roleDashboardCode, $validDashboards, true)
+$validDashboards = ['admin', 'purchasing', 'ppic', 'penjualan', 'gudang', 'qc', 'finance', 'hr', 'manager', 'karyawan'];$dashboardHref = in_array($roleDashboardCode, $validDashboards, true)
     ? 'index.php?page=dashboard/' . urlencode($roleDashboardCode)
     : 'index.php?page=dashboard';
 
@@ -33,8 +36,7 @@ if (!function_exists('isNavActive')) {
     <div style="padding: 4px 6px 12px; border-bottom: 1px solid #f1f2f6; margin-bottom: 6px;">
         <img src="assets/logo.png" class="slogo" alt="Mayora" onerror="this.style.display='none'">
         <div class="stitle">
-            <?= $roleCode === 'hr' ? 'Sistem Informasi SDM &amp; Penggajian' : 'Sistem Informasi Akuntansi' ?>
-        </div>
+            <?= in_array($roleCode, ['hr', 'karyawan', 'atasan', 'payroll', 'akuntansi', 'umum_it'], true) ? 'Sistem Informasi SDM &amp; Penggajian' : 'Sistem Informasi Akuntansi' ?>        </div>
         <div class="ssub">PT Mayora Indah Tbk.</div>
     </div>
 
@@ -529,6 +531,59 @@ if (!function_exists('isNavActive')) {
             </a>
             <a href="index.php?page=reports/audit" class="nav-subitem <?= isNavActive($page, 'reports/audit') ? 'active on' : '' ?>">
                 &bull; Jejak Audit (Audit Trail)
+            </a>
+
+        
+               <?php elseif ($roleCode === 'atasan'): ?>
+            <div class="smenu nav-section-title">ATASAN LANGSUNG</div>
+            <a href="index.php?page=hr_payroll/leave_overtime" class="nav-subitem <?= isNavActive($page, 'hr_payroll/leave_overtime') ? 'active on' : '' ?>">
+                &bull; Validasi Kehadiran &amp; Lembur
+            </a>
+            <a href="index.php?page=hr_payroll/mutations" class="nav-subitem <?= isNavActive($page, 'hr_payroll/mutations') ? 'active on' : '' ?>">
+                &bull; Usulan Mutasi
+            </a>
+            <a href="index.php?page=hr_payroll/trainings" class="nav-subitem <?= isNavActive($page, 'hr_payroll/trainings') ? 'active on' : '' ?>">
+                &bull; Pelatihan Karyawan
+            </a>
+
+        <?php elseif ($roleCode === 'payroll'): ?>
+            <div class="smenu nav-section-title">STAFF PAYROLL</div>
+            <a href="index.php?page=hr_payroll/payroll" class="nav-subitem <?= isNavActive($page, 'hr_payroll/payroll') ? 'active on' : '' ?>">
+                &bull; Hitung Gaji
+            </a>
+            <a href="index.php?page=hr_payroll/payslips" class="nav-subitem <?= isNavActive($page, 'hr_payroll/payslips') ? 'active on' : '' ?>">
+                &bull; Slip Gaji (Terbitkan)
+            </a>
+            <a href="index.php?page=hr_payroll/terminations" class="nav-subitem <?= isNavActive($page, 'hr_payroll/terminations') ? 'active on' : '' ?>">
+                &bull; Hak Akhir
+            </a>
+
+        <?php elseif ($roleCode === 'akuntansi'): ?>
+            <div class="smenu nav-section-title">STAFF AKUNTANSI</div>
+            <a href="index.php?page=reports/journals" class="nav-subitem <?= isNavActive($page, 'reports/journals') ? 'active on' : '' ?>">
+                &bull; Jurnal Penggajian
+            </a>
+            <a href="index.php?page=hr_payroll/reports" class="nav-subitem <?= isNavActive($page, 'hr_payroll/reports') ? 'active on' : '' ?>">
+                &bull; Laporan Biaya Tenaga Kerja
+            </a>
+
+        <?php elseif ($roleCode === 'umum_it'): ?>
+            <div class="smenu nav-section-title">UMUM / IT</div>
+            <a href="index.php?page=hr_payroll/terminations" class="nav-subitem <?= isNavActive($page, 'hr_payroll/terminations') ? 'active on' : '' ?>">
+                &bull; Pensiun / PHK (Clearance)
+            </a>
+        <?php endif; ?>
+
+        <?php if ($roleCode !== 'admin' && currentEmployeeId()): ?>
+            <div class="smenu nav-section-title">LAYANAN SAYA</div>
+            <a href="index.php?page=hr_payroll/my_attendance" class="nav-subitem <?= isNavActive($page, 'hr_payroll/my_attendance') ? 'active on' : '' ?>">
+                &bull; Presensi Saya
+            </a>
+            <a href="index.php?page=hr_payroll/my_requests" class="nav-subitem <?= isNavActive($page, 'hr_payroll/my_requests') ? 'active on' : '' ?>">
+                &bull; Pengajuan Cuti / Lembur
+            </a>
+            <a href="index.php?page=hr_payroll/my_payslip" class="nav-subitem <?= isNavActive($page, 'hr_payroll/my_payslip') ? 'active on' : '' ?>">
+                &bull; Slip Gaji Saya
             </a>
         <?php endif; ?>
     </nav>
