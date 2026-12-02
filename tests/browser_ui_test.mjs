@@ -44,7 +44,7 @@ async function run() {
             else resolve(msg.result);
         } else if (msg.method === 'Runtime.exceptionThrown') {
             const desc = msg.params?.exceptionDetails?.exception?.description || msg.params?.exceptionDetails?.text || '';
-            if (desc && !desc.includes('AbortError') && !desc.includes('Failed to fetch')) {
+            if (desc && !desc.includes('AbortError') && !desc.includes('Failed to fetch') && !desc.includes('chrome-extension://')) {
                 jsErrors.push(desc);
             }
         }
