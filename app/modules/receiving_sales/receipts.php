@@ -161,9 +161,14 @@ include __DIR__ . '/../../includes/header.php';
                             </td>
                             <td><?= statusBadge($rc['status']) ?></td>
                             <td class="text-center">
-                                <a href="index.php?page=receiving_sales/receipt_detail&id=<?= $rc['id'] ?>" class="btn btn-secondary btn-sm">
-                                    Detail
-                                </a>
+                                <div class="btn-group">
+                                    <a href="index.php?page=receiving_sales/receipt_detail&id=<?= $rc['id'] ?>" class="btn btn-secondary btn-sm">
+                                        Detail
+                                    </a>
+                                    <a href="index.php?page=receiving_sales/receipt_detail&id=<?= $rc['id'] ?>&print=1" class="btn btn-outline-primary btn-sm">
+                                        Cetak
+                                    </a>
+                                </div>
                             </td>
                         </tr>
                     <?php endforeach; ?>

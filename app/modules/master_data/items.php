@@ -10,8 +10,13 @@ $breadcrumbCategory = 'Data Master';
 $db = getDbConnection();
 $user = currentUser();
 
+$isSalesReadOnlyCatalog = (($user['role_code'] ?? '') === 'penjualan');
+if ($isSalesReadOnlyCatalog) {
+    $pageTitle = 'Katalog Produk Jadi';
+}
+
 $search = trim($_GET['q'] ?? '');
-$typeFilter = trim($_GET['type'] ?? '');
+$typeFilter = $isSalesReadOnlyCatalog ? 'barang_jadi' : trim($_GET['type'] ?? '');
 $catFilter = (int)($_GET['cat_id'] ?? 0);
 $statusFilter = trim($_GET['status'] ?? '');
 $pageNo = max(1, (int)($_GET['p'] ?? 1));
@@ -299,8 +304,8 @@ include __DIR__ . '/../../includes/header.php';
 
 <div class="page-header">
     <div>
-        <h1 class="page-title">Master Barang &amp; Bahan Baku</h1>
-        <div class="page-subtitle">Data Master &bull; Katalog Material, Bahan Baku, Kemasan, dan Produk Jadi PT Mayora Indah Tbk</div>
+        <h1 class="page-title"><?= $isSalesReadOnlyCatalog ? 'Katalog Produk Jadi' : 'Master Barang &amp; Bahan Baku' ?></h1>
+        <div class="page-subtitle"><?= $isSalesReadOnlyCatalog ? 'Data Master &bull; Katalog Produk Jadi Siap Jual (Read-Only) PT Mayora Indah Tbk' : 'Data Master &bull; Katalog Material, Bahan Baku, Kemasan, dan Produk Jadi PT Mayora Indah Tbk' ?></div>
     </div>
     <div class="page-actions">
         <?php if ($editItem): ?>
@@ -394,6 +399,7 @@ include __DIR__ . '/../../includes/header.php';
     <div class="filter-group">
         <input type="text" name="q" value="<?= e($search) ?>" placeholder="Cari kode, nama, spesifikasi..." style="min-width:250px;">
     </div>
+    <?php if (!$isSalesReadOnlyCatalog): ?>
     <div class="filter-group">
         <select name="type">
             <option value="">-- Semua Jenis Tipe --</option>
@@ -403,6 +409,9 @@ include __DIR__ . '/../../includes/header.php';
             <option value="lainnya" <?= $typeFilter === 'lainnya' ? 'selected' : '' ?>>Lainnya</option>
         </select>
     </div>
+    <?php else: ?>
+        <input type="hidden" name="type" value="barang_jadi">
+    <?php endif; ?>
     <div class="filter-group">
         <select name="cat_id">
             <option value="">-- Semua Kategori --</option>

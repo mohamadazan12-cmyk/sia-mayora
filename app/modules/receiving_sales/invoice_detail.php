@@ -75,6 +75,11 @@ $journalLines = $stmtJe->fetchAll();
 // Handle Invoice Cancellation (reverses journal and credit limit)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel'])) {
     requireCsrf();
+    if (!hasRole(['Administrator', 'admin', 'finance', 'manager'])) {
+        setFlash('error', 'Anda tidak berwenang membatalkan Faktur Penjualan.');
+        header("Location: index.php?page=receiving_sales/invoice_detail&id={$invId}");
+        exit;
+    }
     $cancelReason = trim($_POST['cancel_reason'] ?? 'Dibatalkan oleh staf');
 
     if ((float)$invoice['paid_amount'] > 0) {
@@ -89,9 +94,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel'])) {
         $db->prepare("UPDATE sales_invoices SET status = 'cancelled', notes = CONCAT_WS(' | Batal: ', notes, :reason), updated_at = NOW(), updated_by = :uid WHERE id = :id")
            ->execute([':reason' => $cancelReason, ':uid' => $user['id'], ':id' => $invId]);
 
-        // Reduce customer credit_used
-        $db->prepare("UPDATE customers SET credit_used = GREATEST(0, credit_used - :amount) WHERE id = :cust_id")
-           ->execute([':amount' => $invoice['total_amount'], ':cust_id' => $invoice['customer_id']]);
+        // Sinkronkan customer credit_used secara dinamis
+        syncCustomerCreditUsed((int)$invoice['customer_id'], $db);
 
         // Reverse journal if exists
         $stmtFindJe = $db->prepare("SELECT id FROM journal_entries WHERE ref_type = 'sales_invoice' AND ref_id = :id AND status = 'posted' LIMIT 1");
@@ -427,7 +431,7 @@ include __DIR__ . '/../../includes/header.php';
     <?php endif; ?>
 
     <!-- Actions / Cancellation -->
-    <?php if ($invoice['status'] !== 'cancelled' && (float)$invoice['paid_amount'] == 0): ?>
+    <?php if ($invoice['status'] !== 'cancelled' && (float)$invoice['paid_amount'] == 0 && hasRole(['Administrator', 'admin', 'finance', 'manager'])): ?>
         <div class="card mb-4" style="border:1px dashed #fca5a5;">
             <div class="card-header" style="background:#fef2f2;">
                 <h2 class="card-title" style="color:#b91c1c;">Pembatalan Faktur Penjualan</h2>
@@ -449,4 +453,7 @@ include __DIR__ . '/../../includes/header.php';
     <?php endif; ?>
 </div>
 
+<?php if (isset($_GET['print']) && $_GET['print'] == '1'): ?>
+<script>window.addEventListener('DOMContentLoaded', function() { setTimeout(function() { window.print(); }, 250); });</script>
+<?php endif; ?>
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

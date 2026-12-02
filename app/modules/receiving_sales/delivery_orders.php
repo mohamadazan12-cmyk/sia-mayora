@@ -153,14 +153,23 @@ include __DIR__ . '/../../includes/header.php';
                                 <?php endif; ?>
                             </td>
                             <td class="text-right">
-                                <strong><?= (int)$do['item_count'] ?> item</strong>
-                                <div class="text-muted" style="font-size: 11px;">(<?= formatNumber((float)$do['total_shipped_qty']) ?> unit)</div>
+                                <?php if ((int)$do['item_count'] === 0): ?>
+                                    <span class="badge badge-danger" style="font-size:10.5px;">Anomali Historis (0 Item)</span>
+                                <?php else: ?>
+                                    <strong><?= (int)$do['item_count'] ?> item</strong>
+                                    <div class="text-muted" style="font-size: 11px;">(<?= formatNumber((float)$do['total_shipped_qty']) ?> unit)</div>
+                                <?php endif; ?>
                             </td>
                             <td><?= statusBadge($do['status']) ?></td>
                             <td class="text-center">
-                                <a href="index.php?page=receiving_sales/delivery_order_detail&id=<?= $do['id'] ?>" class="btn btn-secondary btn-sm">
-                                    Detail
-                                </a>
+                                <div class="btn-group">
+                                    <a href="index.php?page=receiving_sales/delivery_order_detail&id=<?= $do['id'] ?>" class="btn btn-secondary btn-sm">
+                                        Detail
+                                    </a>
+                                    <a href="index.php?page=receiving_sales/delivery_order_detail&id=<?= $do['id'] ?>&print=1" class="btn btn-outline-primary btn-sm">
+                                        Cetak
+                                    </a>
+                                </div>
                             </td>
                         </tr>
                     <?php endforeach; ?>

@@ -23,8 +23,12 @@ if ($search !== '') {
 }
 
 if ($status !== '') {
-    $where[] = 'inv.status = :status';
-    $params[':status'] = $status;
+    if ($status === 'overdue') {
+        $where[] = "(inv.status = 'overdue' OR (inv.due_date < CURDATE() AND inv.balance > 0 AND inv.status != 'cancelled'))";
+    } else {
+        $where[] = 'inv.status = :status';
+        $params[':status'] = $status;
+    }
 }
 
 $whereSql = implode(' AND ', $where);
@@ -85,9 +89,11 @@ include __DIR__ . '/../../includes/header.php';
         <div class="page-subtitle">Siklus Penerimaan &bull; Penerbitan Tagihan, Perhitungan Pajak PPN 11%, dan Pemantauan Piutang</div>
     </div>
     <div class="page-actions">
-        <a href="index.php?page=receiving_sales/invoice_create" class="btn btn-primary">
-            + Buat Faktur Penjualan Baru
-        </a>
+        <?php if (hasRole(['Administrator', 'admin', 'finance', 'manager'])): ?>
+            <a href="index.php?page=receiving_sales/invoice_create" class="btn btn-primary">
+                + Buat Faktur Penjualan Baru
+            </a>
+        <?php endif; ?>
     </div>
 </div>
 
@@ -193,9 +199,14 @@ include __DIR__ . '/../../includes/header.php';
                             </td>
                             <td><?= statusBadge($inv['status']) ?></td>
                             <td class="text-center">
-                                <a href="index.php?page=receiving_sales/invoice_detail&id=<?= $inv['id'] ?>" class="btn btn-secondary btn-sm">
-                                    Detail
-                                </a>
+                                <div class="btn-group">
+                                    <a href="index.php?page=receiving_sales/invoice_detail&id=<?= $inv['id'] ?>" class="btn btn-secondary btn-sm">
+                                        Detail
+                                    </a>
+                                    <a href="index.php?page=receiving_sales/invoice_detail&id=<?= $inv['id'] ?>&print=1" class="btn btn-outline-primary btn-sm">
+                                        Cetak
+                                    </a>
+                                </div>
                             </td>
                         </tr>
                     <?php endforeach; ?>

@@ -53,6 +53,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     try {
         if ($action === 'cancel_receipt') {
+            if (!hasRole(['Administrator', 'admin', 'finance', 'manager'])) {
+                throw new Exception('Anda tidak berwenang membatalkan kwitansi penerimaan kas.');
+            }
             if ($receipt['status'] === 'cancelled') {
                 throw new Exception("Kwitansi penerimaan kas sudah dibatalkan sebelumnya.");
             }
@@ -93,9 +96,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
 
-            // 2. Re-apply customer credit_used
-            $db->prepare("UPDATE customers SET credit_used = credit_used + :amt WHERE id = :cid")
-               ->execute([':amt' => (float)$receipt['total_amount'], ':cid' => $receipt['customer_id']]);
+            // 2. Sinkronkan customer credit_used secara dinamis
+            syncCustomerCreditUsed((int)$receipt['customer_id'], $db);
 
             // 3. Reverse general ledger journal entry
             JournalService::reverseEntryByRef(
@@ -420,4 +422,7 @@ include __DIR__ . '/../../includes/header.php';
     </div>
 </div>
 
+<?php if (isset($_GET['print']) && $_GET['print'] == '1'): ?>
+<script>window.addEventListener('DOMContentLoaded', function() { setTimeout(function() { window.print(); }, 250); });</script>
+<?php endif; ?>
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

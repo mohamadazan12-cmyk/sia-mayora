@@ -123,9 +123,11 @@ include __DIR__ . '/../../includes/header.php';
         <div class="page-subtitle">Siklus Penerimaan &bull; Analisis Umur Piutang (Aging Schedule), Pengawasan Jatuh Tempo &amp; Reminder Kolektibilitas</div>
     </div>
     <div class="page-actions">
-        <a href="index.php?page=receiving_sales/receipts" class="btn btn-secondary">
-            Kwitansi Kas Masuk &rarr;
-        </a>
+        <?php if (hasRole(['Administrator', 'admin', 'finance', 'manager'])): ?>
+            <a href="index.php?page=receiving_sales/receipts" class="btn btn-secondary">
+                Kwitansi Kas Masuk &rarr;
+            </a>
+        <?php endif; ?>
     </div>
 </div>
 
@@ -252,9 +254,11 @@ include __DIR__ . '/../../includes/header.php';
                                     <?php endif; ?>
                                 </td>
                                 <td class="text-center" style="white-space:nowrap;">
-                                    <a href="index.php?page=receiving_sales/receipt_create&customer_id=<?= $inv['customer_id'] ?>&invoice_id=<?= $inv['id'] ?>" class="btn btn-sm btn-primary">
-                                        💰 Bayar
-                                    </a>
+                                    <?php if (hasRole(['Administrator', 'admin', 'finance', 'manager'])): ?>
+                                        <a href="index.php?page=receiving_sales/receipt_create&customer_id=<?= $inv['customer_id'] ?>&invoice_id=<?= $inv['id'] ?>" class="btn btn-sm btn-primary">
+                                            💰 Bayar
+                                        </a>
+                                    <?php endif; ?>
 
                                     <button type="button" class="btn btn-sm btn-secondary" onclick="openModal('modal-rem-<?= $inv['id'] ?>')" title="Catat Penagihan">
                                         🔔 Reminder (<?= (int)$inv['reminder_count'] ?>)

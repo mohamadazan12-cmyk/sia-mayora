@@ -8,9 +8,11 @@ $pageTitle = 'Pesanan Pelanggan & Sales Order (SO)';
 $breadcrumbCategory = 'Penerimaan';
 
 $db = getDbConnection();
+$user = currentUser();
 
 $search = trim($_GET['q'] ?? '');
 $status = trim($_GET['status'] ?? '');
+$overdueOnly = (($_GET['overdue'] ?? '') === '1');
 $pageNo = max(1, (int)($_GET['p'] ?? 1));
 $perPage = 15;
 
@@ -25,6 +27,10 @@ if ($search !== '') {
 if ($status !== '') {
     $where[] = 'so.status = :status';
     $params[':status'] = $status;
+}
+
+if ($overdueOnly) {
+    $where[] = "so.due_date IS NOT NULL AND so.due_date < CURDATE() AND so.status NOT IN ('completed', 'cancelled', 'delivered')";
 }
 
 $whereSql = implode(' AND ', $where);
@@ -93,8 +99,12 @@ include __DIR__ . '/../../includes/header.php';
             <option value="cancelled" <?= $status === 'cancelled' ? 'selected' : '' ?>>Dibatalkan</option>
         </select>
     </div>
+    <div class="filter-group" style="display:flex; align-items:center; gap:6px;">
+        <input type="checkbox" name="overdue" value="1" id="chk_so_overdue" <?= $overdueOnly ? 'checked' : '' ?> onchange="this.form.submit()">
+        <label for="chk_so_overdue" style="margin-bottom:0; font-size:12.5px; cursor:pointer;">Hanya Terlambat (Overdue)</label>
+    </div>
     <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
-    <?php if ($search !== '' || $status !== ''): ?>
+    <?php if ($search !== '' || $status !== '' || $overdueOnly): ?>
         <a href="index.php?page=receiving_sales/sales_orders" class="btn btn-sm btn-secondary">Reset</a>
     <?php endif; ?>
 </form>
@@ -131,7 +141,18 @@ include __DIR__ . '/../../includes/header.php';
                                 <strong><?= e($so['customer_name']) ?></strong><br>
                                 <code><?= e($so['customer_code']) ?></code>
                             </td>
-                            <td><?= formatDate($so['due_date']) ?></td>
+                            <td>
+                                <?= formatDate($so['due_date']) ?>
+                                <?php
+                                    $soDueTs = !empty($so['due_date']) ? strtotime($so['due_date']) : false;
+                                    $todayTs = strtotime(date('Y-m-d'));
+                                    $isSoOverdue = $soDueTs && $soDueTs < $todayTs && !in_array($so['status'], ['completed', 'cancelled', 'delivered'], true);
+                                    if ($isSoOverdue):
+                                        $lateDays = (int)floor(($todayTs - $soDueTs) / 86400);
+                                ?>
+                                    <div><span class="badge badge-danger" style="font-size:10px; margin-top:2px;">Terlambat <?= $lateDays ?> hari</span></div>
+                                <?php endif; ?>
+                            </td>
                             <td>
                                 <?php if ($so['credit_status'] === 'active'): ?>
                                     <span class="badge badge-success">Limit Aktif</span>
@@ -147,14 +168,19 @@ include __DIR__ . '/../../includes/header.php';
                             <td><?= e($so['creator_name']) ?></td>
                             <td class="text-center"><?= getStatusBadge($so['status']) ?></td>
                             <td class="text-center" style="white-space: nowrap;">
-                                <a href="index.php?page=receiving_sales/sales_order_detail&id=<?= $so['id'] ?>" class="btn btn-sm btn-secondary">
-                                    Detail
-                                </a>
-                                <?php if (in_array($so['status'], ['draft', 'pending_approval'])): ?>
-                                    <a href="index.php?page=receiving_sales/sales_order_create&id=<?= $so['id'] ?>" class="btn btn-sm btn-warning">
-                                        Edit
+                                <div class="btn-group">
+                                    <a href="index.php?page=receiving_sales/sales_order_detail&id=<?= $so['id'] ?>" class="btn btn-sm btn-secondary">
+                                        Detail
                                     </a>
-                                <?php endif; ?>
+                                    <?php if (in_array($so['status'], ['draft', 'pending_approval'], true) && (hasRole(['admin', 'Administrator', 'manager']) || (int)$so['created_by'] === (int)$user['id'])): ?>
+                                        <a href="index.php?page=receiving_sales/sales_order_create&id=<?= $so['id'] ?>" class="btn btn-sm btn-warning">
+                                            Edit
+                                        </a>
+                                    <?php endif; ?>
+                                    <a href="index.php?page=receiving_sales/sales_order_detail&id=<?= $so['id'] ?>&print=1" class="btn btn-sm btn-outline-primary" title="Cetak Sales Order">
+                                        Cetak
+                                    </a>
+                                </div>
                             </td>
                         </tr>
                     <?php endforeach; ?>
@@ -163,7 +189,7 @@ include __DIR__ . '/../../includes/header.php';
         </table>
     </div>
     <div class="card-footer">
-        <?= renderPagination($pagination, 'index.php?page=receiving_sales/sales_orders&q=' . urlencode($search) . '&status=' . urlencode($status)) ?>
+        <?= renderPagination($pagination, 'index.php?page=receiving_sales/sales_orders&q=' . urlencode($search) . '&status=' . urlencode($status) . ($overdueOnly ? '&overdue=1' : '')) ?>
     </div>
 </div>
 

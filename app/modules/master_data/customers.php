@@ -47,6 +47,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $creditStatus = 'active';
         }
 
+        $canManageCredit = hasRole(['Administrator', 'admin', 'finance', 'manager']);
+
         if (empty($code) || empty($name)) {
             setFlash('error', 'Kode dan nama pelanggan wajib diisi.');
             header('Location: index.php?page=master_data/customers' . ($custId > 0 ? "&edit_id={$custId}" : ''));
@@ -75,6 +77,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 if (!$oldData) {
                     throw new Exception("Data pelanggan tidak ditemukan.");
+                }
+
+                // Sales tidak boleh mengubah credit_limit & credit_status pelanggan
+                if (!$canManageCredit) {
+                    $creditLimit = (float)$oldData['credit_limit'];
+                    $creditStatus = $oldData['credit_status'];
                 }
 
                 $stmtUpd = $db->prepare("
@@ -115,6 +123,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmtDup->execute([':code' => $code]);
                 if ($stmtDup->fetchColumn()) {
                     throw new Exception("Kode pelanggan '{$code}' sudah terdaftar.");
+                }
+
+                // Sales tidak boleh menetapkan limit kredit sendiri (default 0 menunggu Finance/Manajer)
+                if (!$canManageCredit) {
+                    $creditLimit = 0.00;
+                    $creditStatus = 'active';
                 }
 
                 $stmtIns = $db->prepare("
@@ -342,7 +356,12 @@ include __DIR__ . '/../../includes/header.php';
                     </div>
                     <div class="form-group">
                         <label>Plafon Batas Kredit (Credit Limit Rp) *</label>
-                        <input type="number" step="0.01" min="0" name="credit_limit" value="<?= (float)($editCust['credit_limit'] ?? 100000000) ?>" required>
+                        <?php if (hasRole(['Administrator', 'admin', 'finance', 'manager'])): ?>
+                            <input type="number" step="0.01" min="0" name="credit_limit" value="<?= (float)($editCust['credit_limit'] ?? 100000000) ?>" required>
+                        <?php else: ?>
+                            <input type="number" step="0.01" min="0" name="credit_limit" value="<?= (float)($editCust['credit_limit'] ?? 0) ?>" readonly style="background:#f1f5f9;">
+                            <small class="text-muted" style="font-size:11px;">Hanya Finance/Manajer yang berwenang mengubah limit kredit.</small>
+                        <?php endif; ?>
                     </div>
                     <div class="form-group">
                         <label>Termin Pembayaran (Hari Kalender)</label>
@@ -351,11 +370,16 @@ include __DIR__ . '/../../includes/header.php';
                     </div>
                     <div class="form-group">
                         <label>Status Kredit</label>
-                        <select name="credit_status">
-                            <option value="active" <?= ($editCust['credit_status'] ?? 'active') === 'active' ? 'selected' : '' ?>>Active (Kredit Lancar)</option>
-                            <option value="warning" <?= ($editCust['credit_status'] ?? '') === 'warning' ? 'selected' : '' ?>>Warning (Peringatan Batas Limit)</option>
-                            <option value="blocked" <?= ($editCust['credit_status'] ?? '') === 'blocked' ? 'selected' : '' ?>>Blocked (Kredit Ditangguhkan / Macet)</option>
-                        </select>
+                        <?php if (hasRole(['Administrator', 'admin', 'finance', 'manager'])): ?>
+                            <select name="credit_status">
+                                <option value="active" <?= ($editCust['credit_status'] ?? 'active') === 'active' ? 'selected' : '' ?>>Active (Kredit Lancar)</option>
+                                <option value="warning" <?= ($editCust['credit_status'] ?? '') === 'warning' ? 'selected' : '' ?>>Warning (Peringatan Batas Limit)</option>
+                                <option value="blocked" <?= ($editCust['credit_status'] ?? '') === 'blocked' ? 'selected' : '' ?>>Blocked (Kredit Ditangguhkan / Macet)</option>
+                            </select>
+                        <?php else: ?>
+                            <input type="hidden" name="credit_status" value="<?= e($editCust['credit_status'] ?? 'active') ?>">
+                            <input type="text" value="<?= strtoupper(e($editCust['credit_status'] ?? 'active')) ?>" readonly style="background:#f1f5f9;">
+                        <?php endif; ?>
                     </div>
                     <div class="form-group" style="grid-column: 1 / -1;">
                         <label>Alamat Pengiriman / Kantor</label>
@@ -437,7 +461,7 @@ include __DIR__ . '/../../includes/header.php';
                     <?php foreach ($customers as $c): ?>
                         <?php 
                             $limit = (float)$c['credit_limit'];
-                            $used = (float)$c['credit_used'];
+                            $used = getCustomerCreditUsed((int)$c['id'], $db);
                             $avail = max(0, $limit - $used);
                         ?>
                         <tr>
@@ -523,7 +547,7 @@ include __DIR__ . '/../../includes/header.php';
     <?php foreach ($customers as $c): ?>
         <?php 
             $limit = (float)$c['credit_limit'];
-            $used = (float)$c['credit_used'];
+            $used = getCustomerCreditUsed((int)$c['id'], $db);
             $avail = max(0, $limit - $used);
         ?>
         <!-- Modal Detail Customer -->

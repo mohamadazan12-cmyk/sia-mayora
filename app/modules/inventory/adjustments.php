@@ -195,8 +195,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $refNumber = generateDocNumber('BA-OPN', 'stock_movements', 'ref_number');
     }
 
-    // Validasi gudang & barang aktif serta cegah duplikasi dokumen (double submit)
-    $stmtWhChk = $db->prepare("SELECT id, name, is_active FROM warehouses WHERE id = :id");
+    // Validasi gudang & barang aktif serta kesesuaian kategori gudang (cegah BJ di GUD-BB atau sebaliknya)
+    $stmtWhChk = $db->prepare("SELECT id, name, type, is_active FROM warehouses WHERE id = :id");
     $stmtWhChk->execute([':id' => $warehouseId]);
     $whRow = $stmtWhChk->fetch(PDO::FETCH_ASSOC);
     if (!$whRow || !(int)$whRow['is_active']) {
@@ -205,9 +205,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 
-    $stmtItChk = $db->prepare("SELECT id, name, is_active FROM items WHERE id = :id");
+    $stmtItChk = $db->prepare("SELECT i.id, i.name, i.is_active, c.type AS item_type FROM items i JOIN item_categories c ON i.category_id = c.id WHERE i.id = :id");
     $stmtItChk->execute([':id' => $itemId]);
     $itRow = $stmtItChk->fetch(PDO::FETCH_ASSOC);
+    if (!$itRow || !(int)$itRow['is_active']) {
+        setFlash('error', 'Barang yang dipilih tidak ditemukan atau sedang berstatus non-aktif.');
+        header('Location: index.php?page=inventory/adjustments');
+        exit;
+    }
+
+    if ($itRow['item_type'] === 'barang_jadi' && $whRow['type'] !== 'barang_jadi') {
+        setFlash('error', "Barang Jadi '{$itRow['name']}' hanya dapat disimpan di Gudang Barang Jadi, bukan '{$whRow['name']}'.");
+        header('Location: index.php?page=inventory/adjustments');
+        exit;
+    }
+    if (in_array($itRow['item_type'], ['bahan_baku', 'packaging'], true) && $whRow['type'] === 'barang_jadi') {
+        setFlash('error', "Bahan Baku/Kemasan '{$itRow['name']}' tidak dapat disimpan di Gudang Barang Jadi '{$whRow['name']}'.");
+        header('Location: index.php?page=inventory/adjustments');
+        exit;
+    }
     if (!$itRow || !(int)$itRow['is_active']) {
         setFlash('error', 'Barang/material yang dipilih tidak ditemukan atau sedang berstatus non-aktif.');
         header('Location: index.php?page=inventory/adjustments');

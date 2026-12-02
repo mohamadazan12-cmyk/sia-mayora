@@ -419,11 +419,8 @@ if (!function_exists('isNavActive')) {
             <a href="index.php?page=receiving_sales/receivables" class="nav-subitem <?= isNavActive($page, 'receiving_sales/receivables') ? 'active on' : '' ?>">
                 &bull; Piutang &amp; Penagihan
             </a>
-            <a href="index.php?page=receiving_sales/receipts" class="nav-subitem <?= isNavActive($page, 'receiving_sales/receipts') ? 'active on' : '' ?>">
-                &bull; Penerimaan Kas Pelanggan
-            </a>
             <a href="index.php?page=receiving_sales/returns" class="nav-subitem <?= isNavActive($page, 'receiving_sales/returns') ? 'active on' : '' ?>">
-                &bull; Retur &amp; Nota Kredit
+                &bull; Pengajuan Retur Penjualan
             </a>
 
             <div class="smenu nav-section-title">DATA MASTER</div>
@@ -477,6 +474,9 @@ if (!function_exists('isNavActive')) {
             <a href="index.php?page=receiving_sales/delivery_orders" class="nav-subitem <?= isNavActive($page, 'receiving_sales/delivery_orders') ? 'active on' : '' ?>">
                 &bull; Pengiriman Barang (DO)
             </a>
+            <a href="index.php?page=receiving_sales/returns" class="nav-subitem <?= isNavActive($page, 'receiving_sales/returns') ? 'active on' : '' ?>">
+                &bull; Penerimaan Retur Penjualan
+            </a>
 
             <div class="smenu nav-section-title">DATA MASTER</div>
             <a href="index.php?page=master_data/warehouses" class="nav-subitem <?= isNavActive($page, 'master_data/warehouses') ? 'active on' : '' ?>">
@@ -500,6 +500,9 @@ if (!function_exists('isNavActive')) {
             <a href="index.php?page=expenditure_procurement/gr" class="nav-subitem <?= isNavActive($page, 'expenditure_procurement/gr') ? 'active on' : '' ?>">
                 &bull; Inspeksi Bahan Datang (GR)
             </a>
+            <a href="index.php?page=receiving_sales/returns" class="nav-subitem <?= isNavActive($page, 'receiving_sales/returns') ? 'active on' : '' ?>">
+                &bull; Inspeksi Retur Penjualan
+            </a>
             <a href="index.php?page=inventory/batches" class="nav-subitem <?= isNavActive($page, 'inventory/batches') ? 'active on' : '' ?>">
                 &bull; Karantina &amp; Batch FEFO
             </a>
@@ -517,11 +520,17 @@ if (!function_exists('isNavActive')) {
         <!-- ============================================================== -->
         <?php elseif ($roleCode === 'finance'): ?>
             <div class="smenu nav-section-title">KEUANGAN & AKUNTANSI</div>
+            <a href="index.php?page=receiving_sales/invoices" class="nav-subitem <?= isNavActive($page, 'receiving_sales/invoices') ? 'active on' : '' ?>">
+                &bull; Faktur Penjualan
+            </a>
             <a href="index.php?page=receiving_sales/receivables" class="nav-subitem <?= isNavActive($page, 'receiving_sales/receivables') ? 'active on' : '' ?>">
                 &bull; Piutang &amp; Penagihan
             </a>
             <a href="index.php?page=receiving_sales/receipts" class="nav-subitem <?= isNavActive($page, 'receiving_sales/receipts') ? 'active on' : '' ?>">
                 &bull; Penerimaan Kas Pelanggan
+            </a>
+            <a href="index.php?page=receiving_sales/returns" class="nav-subitem <?= isNavActive($page, 'receiving_sales/returns') ? 'active on' : '' ?>">
+                &bull; Retur &amp; Nota Kredit
             </a>
             <a href="index.php?page=expenditure_procurement/invoices" class="nav-subitem <?= isNavActive($page, 'expenditure_procurement/invoices') ? 'active on' : '' ?>">
                 &bull; Faktur Pemasok &amp; Utang

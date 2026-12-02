@@ -90,9 +90,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if (empty($invoiceDate) || empty($dueDate)) {
         $errors[] = 'Tanggal faktur dan jatuh tempo wajib diisi.';
+    } elseif ($invoiceDate > date('Y-m-d')) {
+        $errors[] = 'Tanggal faktur tidak boleh berada di masa depan.';
+    } elseif ($dueDate < $invoiceDate) {
+        $errors[] = 'Tanggal jatuh tempo tidak boleh lebih awal dari tanggal faktur.';
     }
     if (empty($itemInputs)) {
         $errors[] = 'Item faktur tidak boleh kosong.';
+    }
+    if ($doId) {
+        $stmtDupDoInv = $db->prepare("SELECT invoice_number FROM sales_invoices WHERE delivery_order_id = :do_id AND status != 'cancelled' LIMIT 1");
+        $stmtDupDoInv->execute([':do_id' => $doId]);
+        $existingInvNo = $stmtDupDoInv->fetchColumn();
+        if ($existingInvNo) {
+            $errors[] = "Surat Jalan ini sudah memiliki Faktur Penjualan aktif ({$existingInvNo}).";
+        }
     }
 
     $subtotal = 0.0;
@@ -122,25 +134,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors[] = 'Setidaknya satu baris item dengan kuantitas > 0 wajib diisi.';
     }
 
-    $taxAmount = $applyTax ? round($subtotal * 0.11, 2) : 0.00;
+    $ppnRate = getPpnRate();
+    $taxAmount = $applyTax ? round($subtotal * $ppnRate, 2) : 0.00;
     $totalAmount = $subtotal + $taxAmount;
 
     if (empty($errors)) {
         try {
             $db->beginTransaction();
 
-            // Generate Invoice Number: INV-YYYYMM-XXXX
-            $yearMonth = date('Ym', strtotime($invoiceDate));
-            $prefix = 'INV-' . $yearMonth;
-            $stmtLast = $db->prepare("SELECT invoice_number FROM sales_invoices WHERE invoice_number LIKE :pfx ORDER BY id DESC LIMIT 1");
-            $stmtLast->execute([':pfx' => $prefix . '-%']);
-            $lastInv = $stmtLast->fetchColumn();
-            $seq = 1;
-            if ($lastInv) {
-                $parts = explode('-', $lastInv);
-                $seq = (int)end($parts) + 1;
-            }
-            $invoiceNumber = sprintf('%s-%04d', $prefix, $seq);
+            $invoiceNumber = generateDocNumber('INV', 'sales_invoices', 'invoice_number');
 
             // Insert Sales Invoice Header
             $stmtInsert = $db->prepare("
@@ -181,9 +183,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ]);
             }
 
-            // Update customer credit_used
-            $db->prepare("UPDATE customers SET credit_used = credit_used + :amount WHERE id = :cust_id")
-               ->execute([':amount' => $totalAmount, ':cust_id' => $custId]);
+            // Sinkronkan credit_used secara dinamis (cegah double count SO + Faktur)
+            syncCustomerCreditUsed($custId, $db);
 
             // Post Balanced Accounting Journal:
             // Dr: Piutang Usaha Pelanggan (1200) = totalAmount

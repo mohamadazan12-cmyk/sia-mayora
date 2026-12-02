@@ -108,9 +108,11 @@ include __DIR__ . '/../../includes/header.php';
         <div class="page-subtitle">Siklus Persediaan &bull; Posisi Stok Fisik Multi-Gudang, Valuasi Inventaris, Kartu Mutasi dan Peringatan Minimum Stock</div>
     </div>
     <div class="page-actions">
-        <a href="index.php?page=inventory/adjustments" class="btn btn-primary">
-            + Penyesuaian Stok (Opname)
-        </a>
+        <?php if (hasRole(['Administrator', 'admin', 'Petugas Gudang', 'gudang', 'Supervisor/Manajer', 'manajer', 'manager', 'ppic', 'Petugas Produksi', 'produksi'])): ?>
+            <a href="index.php?page=inventory/adjustments" class="btn btn-primary">
+                + Penyesuaian Stok (Opname)
+            </a>
+        <?php endif; ?>
     </div>
 </div>
 

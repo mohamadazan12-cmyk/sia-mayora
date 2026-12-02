@@ -209,7 +209,7 @@ function generateDocNumber($prefix, $tableName, $columnName) {
     $yearMonth = date('Ym');
     $pattern = $prefix . '-' . $yearMonth . '-%';
 
-    $stmt = $db->prepare("SELECT {$columnName} FROM {$tableName} WHERE {$columnName} LIKE :pattern ORDER BY id DESC LIMIT 1");
+    $stmt = $db->prepare("SELECT {$columnName} FROM {$tableName} WHERE {$columnName} LIKE :pattern ORDER BY CAST(SUBSTRING_INDEX({$columnName}, '-', -1) AS UNSIGNED) DESC, id DESC LIMIT 1");
     $stmt->execute([':pattern' => $pattern]);
     $lastNum = $stmt->fetchColumn();
 
@@ -221,6 +221,96 @@ function generateDocNumber($prefix, $tableName, $columnName) {
     }
 
     return sprintf('%s-%s-%04d', $prefix, $yearMonth, $seq);
+}
+
+/**
+ * Konfigurasi tarif PPN standar (default 11% = 0.11)
+ */
+function getPpnRate() {
+    if (defined('TAX_PPN_RATE')) {
+        return (float)TAX_PPN_RATE;
+    }
+    return 0.11;
+}
+
+/**
+ * Hitung kredit terpakai pelanggan secara dinamis:
+ * = Saldo Piutang Belum Lunas + Komitmen SO Aktif yang Belum Ditagihkan (cegah double count)
+ */
+function getCustomerCreditUsed($customerId, $db = null) {
+    if (!$db) {
+        $db = getDbConnection();
+    }
+    $customerId = (int)$customerId;
+    if ($customerId <= 0) {
+        return 0.0;
+    }
+
+    $stmtAr = $db->prepare("
+        SELECT COALESCE(SUM(balance), 0)
+        FROM sales_invoices
+        WHERE customer_id = :cid AND status NOT IN ('cancelled', 'draft') AND balance > 0
+    ");
+    $stmtAr->execute([':cid' => $customerId]);
+    $arBalance = (float)$stmtAr->fetchColumn();
+
+    $stmtSo = $db->prepare("
+        SELECT COALESCE(SUM(so.total_amount), 0)
+        FROM sales_orders so
+        WHERE so.customer_id = :cid
+          AND so.status IN ('approved', 'picking', 'shipped', 'in_delivery', 'partial')
+          AND NOT EXISTS (
+              SELECT 1 FROM sales_invoices si
+              WHERE si.sales_order_id = so.id AND si.status != 'cancelled'
+          )
+    ");
+    $stmtSo->execute([':cid' => $customerId]);
+    $unbilledSo = (float)$stmtSo->fetchColumn();
+
+    return round($arBalance + $unbilledSo, 2);
+}
+
+/**
+ * Sinkronkan kolom customers.credit_used dengan perhitungan dinamis
+ */
+function syncCustomerCreditUsed($customerId, $db = null) {
+    if (!$db) {
+        $db = getDbConnection();
+    }
+    $used = getCustomerCreditUsed($customerId, $db);
+    $stmt = $db->prepare("UPDATE customers SET credit_used = :used WHERE id = :cid");
+    $stmt->execute([':used' => $used, ':cid' => (int)$customerId]);
+    return $used;
+}
+
+/**
+ * Generator nomor Lot/Batch standar tanpa prefix ganda
+ * Format: LOT-FG-YYYYMMDD-XXXX atau LOT-RM-YYYYMMDD-XXXX
+ */
+function generateLotNumber($itemType = 'barang_jadi', $date = null, $db = null) {
+    if (!$db) {
+        $db = getDbConnection();
+    }
+    $dateStr = $date ? date('Ymd', strtotime($date)) : date('Ymd');
+    $catCode = ($itemType === 'barang_jadi') ? 'FG' : 'RM';
+    $prefix = "LOT-{$catCode}-{$dateStr}";
+
+    $stmt = $db->prepare("
+        SELECT batch_number
+        FROM product_batches
+        WHERE batch_number LIKE :pfx
+        ORDER BY CAST(SUBSTRING_INDEX(batch_number, '-', -1) AS UNSIGNED) DESC, id DESC
+        LIMIT 1
+    ");
+    $stmt->execute([':pfx' => $prefix . '-%']);
+    $last = $stmt->fetchColumn();
+
+    $seq = 1;
+    if ($last) {
+        $parts = explode('-', $last);
+        $seq = (int)end($parts) + 1;
+    }
+    return sprintf('%s-%04d', $prefix, $seq);
 }
 
 /**

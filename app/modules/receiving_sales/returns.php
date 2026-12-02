@@ -29,23 +29,67 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_create_return'
         exit;
     }
 
+    if ($returnDate > date('Y-m-d')) {
+        setFlash('error', 'Tanggal retur tidak boleh berada di masa depan.');
+        header('Location: index.php?page=receiving_sales/returns');
+        exit;
+    }
+
     try {
         $db->beginTransaction();
 
+        // Pastikan item adalah Barang Jadi aktif
+        $stmtItemCheck = $db->prepare("
+            SELECT i.id, i.name, i.selling_price, c.type AS item_type
+            FROM items i
+            JOIN item_categories c ON i.category_id = c.id
+            WHERE i.id = :iid AND i.is_active = 1
+        ");
+        $stmtItemCheck->execute([':iid' => $itemId]);
+        $itemRow = $stmtItemCheck->fetch();
+        if (!$itemRow || $itemRow['item_type'] !== 'barang_jadi') {
+            throw new Exception('Hanya produk Barang Jadi aktif yang dapat diajukan dalam retur penjualan.');
+        }
+
+        // Validasi terhadap faktur referensi jika dipilih
+        if ($invId) {
+            $stmtInv = $db->prepare("SELECT id, customer_id, invoice_number, status FROM sales_invoices WHERE id = :inv_id AND status != 'cancelled'");
+            $stmtInv->execute([':inv_id' => $invId]);
+            $invRow = $stmtInv->fetch();
+            if (!$invRow || (int)$invRow['customer_id'] !== $custId) {
+                throw new Exception('Faktur referensi tidak valid atau bukan milik pelanggan yang dipilih.');
+            }
+
+            $stmtInvItem = $db->prepare("SELECT qty, unit_price FROM sales_invoice_items WHERE sales_invoice_id = :inv_id AND item_id = :iid LIMIT 1");
+            $stmtInvItem->execute([':inv_id' => $invId, ':iid' => $itemId]);
+            $invItemRow = $stmtInvItem->fetch();
+            if (!$invItemRow) {
+                throw new Exception("Produk '{$itemRow['name']}' tidak terdaftar dalam Faktur {$invRow['invoice_number']}.");
+            }
+
+            // Cek akumulasi qty retur yang sudah ada untuk faktur & barang tersebut
+            $stmtPrevRet = $db->prepare("
+                SELECT COALESCE(SUM(cri.qty), 0)
+                FROM customer_return_items cri
+                JOIN customer_returns cr ON cri.customer_return_id = cr.id
+                WHERE cr.sales_invoice_id = :inv_id AND cri.item_id = :iid AND cr.status != 'cancelled'
+            ");
+            $stmtPrevRet->execute([':inv_id' => $invId, ':iid' => $itemId]);
+            $prevReturned = (float)$stmtPrevRet->fetchColumn();
+            $maxReturnable = (float)$invItemRow['qty'] - $prevReturned;
+            if ($qty > $maxReturnable + 0.0001) {
+                throw new Exception("Kuantitas retur ({$qty}) melebihi sisa kuantitas pada Faktur {$invRow['invoice_number']} (maksimal dapat diretur: {$maxReturnable}).");
+            }
+
+            // Gunakan harga satuan resmi dari faktur agar tidak dimanipulasi
+            $unitPrice = (float)$invItemRow['unit_price'];
+        } elseif ($unitPrice <= 0) {
+            $unitPrice = (float)$itemRow['selling_price'];
+        }
+
         $subtotal = round($qty * $unitPrice, 2);
 
-        // Generate return number: RET-YYYYMM-XXXX
-        $yearMonth = date('Ym', strtotime($returnDate));
-        $prefix = 'RET-' . $yearMonth;
-        $stmtLast = $db->prepare("SELECT return_number FROM customer_returns WHERE return_number LIKE :pfx ORDER BY id DESC LIMIT 1");
-        $stmtLast->execute([':pfx' => $prefix . '-%']);
-        $lastRet = $stmtLast->fetchColumn();
-        $seq = 1;
-        if ($lastRet) {
-            $parts = explode('-', $lastRet);
-            $seq = (int)end($parts) + 1;
-        }
-        $returnNumber = sprintf('%s-%04d', $prefix, $seq);
+        $returnNumber = generateDocNumber('RET', 'customer_returns', 'return_number');
 
         $stmtIns = $db->prepare("
             INSERT INTO customer_returns 
@@ -130,9 +174,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel_return'
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_process_return'])) {
     requireCsrf();
 
+    if (!hasRole(['Administrator', 'admin', 'finance', 'manager'])) {
+        setFlash('error', 'Hanya Finance/Akuntansi, Manajer, atau Administrator yang berwenang menyetujui retur dan menerbitkan Nota Kredit.');
+        header('Location: index.php?page=receiving_sales/returns');
+        exit;
+    }
+
     $returnId = (int)($_POST['return_id'] ?? 0);
     $restockWarehouseId = (int)($_POST['warehouse_id'] ?? 0);
     $doRestock = isset($_POST['do_restock']);
+    $itemCondition = trim($_POST['item_condition'] ?? 'layak_jual');
 
     try {
         $db->beginTransaction();
@@ -151,8 +202,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_process_return
             throw new Exception('Data retur tidak ditemukan atau tidak dalam status pending_approval.');
         }
 
-        // 1. Restock to finished goods warehouse if in good condition
-        if ($doRestock && $restockWarehouseId > 0) {
+        // Segregation of Duties: pembuat pengajuan retur tidak boleh menyetujui retur sendiri (kecuali Admin)
+        if ((int)$ret['created_by'] === (int)$user['id'] && !hasRole(['Administrator', 'admin'])) {
+            throw new Exception('Pelanggaran Pemisahan Tugas (SoD): Pengaju retur tidak dapat menyetujui dan menerbitkan Nota Kredit untuk pengajuannya sendiri.');
+        }
+
+        // 1. Restock to finished goods warehouse ONLY if good condition (layak_jual)
+        if ($doRestock && $itemCondition === 'layak_jual' && $restockWarehouseId > 0) {
+            $stmtWh = $db->prepare("SELECT name, type, is_active FROM warehouses WHERE id = :id");
+            $stmtWh->execute([':id' => $restockWarehouseId]);
+            $whRow = $stmtWh->fetch();
+            if (!$whRow || (int)$whRow['is_active'] !== 1 || $whRow['type'] !== 'barang_jadi') {
+                throw new Exception('Restock barang retur hanya diperbolehkan masuk ke Gudang Barang Jadi yang aktif.');
+            }
             InventoryService::addStock(
                 $ret['item_id'],
                 $restockWarehouseId,
@@ -160,24 +222,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_process_return
                 'customer_return',
                 $returnId,
                 $ret['return_number'],
-                "Penerimaan kembali barang retur {$ret['return_number']}",
+                "Penerimaan kembali barang retur layak jual {$ret['return_number']}",
                 $user['id'],
                 $db
             );
         }
 
-        // 2. Generate Credit Note
-        $yearMonth = date('Ym', strtotime($ret['return_date']));
-        $prefixCn = 'CN-' . $yearMonth;
-        $stmtLastCn = $db->prepare("SELECT cn_number FROM credit_notes WHERE cn_number LIKE :pfx ORDER BY id DESC LIMIT 1");
-        $stmtLastCn->execute([':pfx' => $prefixCn . '-%']);
-        $lastCn = $stmtLastCn->fetchColumn();
-        $seqCn = 1;
-        if ($lastCn) {
-            $parts = explode('-', $lastCn);
-            $seqCn = (int)end($parts) + 1;
-        }
-        $cnNumber = sprintf('%s-%04d', $prefixCn, $seqCn);
+        // 2. Generate Credit Note (CN-YYYYMM-XXXX)
+        $cnNumber = generateDocNumber('CN', 'credit_notes', 'cn_number');
 
         $stmtCn = $db->prepare("
             INSERT INTO credit_notes 
@@ -215,9 +267,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_process_return
             ]);
         }
 
-        // 4. Reduce customer credit_used
-        $db->prepare("UPDATE customers SET credit_used = GREATEST(0, credit_used - :amt) WHERE id = :c_id")
-           ->execute([':amt' => $ret['total_amount'], ':c_id' => $ret['customer_id']]);
+        // 4. Sinkronkan customer credit_used secara dinamis
+        syncCustomerCreditUsed((int)$ret['customer_id'], $db);
 
         // 5. Update customer_returns status
         $db->prepare("UPDATE customer_returns SET status = 'processed', updated_at = NOW(), updated_by = :uid WHERE id = :id")
@@ -271,8 +322,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_process_return
     }
 }
 
-// Fetch list of Returns
-$returns = $db->query("
+// Filter & Fetch list of Returns
+$retSearch = trim($_GET['q'] ?? '');
+$retStatus = trim($_GET['status'] ?? '');
+
+$retWhere = ['1=1'];
+$retParams = [];
+if ($retSearch !== '') {
+    $retWhere[] = '(cr.return_number LIKE :q OR c.name LIKE :q OR inv.invoice_number LIKE :q OR cn.cn_number LIKE :q)';
+    $retParams[':q'] = "%{$retSearch}%";
+}
+if ($retStatus !== '') {
+    $retWhere[] = 'cr.status = :status';
+    $retParams[':status'] = $retStatus;
+}
+$retWhereSql = implode(' AND ', $retWhere);
+
+$stmtReturns = $db->prepare("
     SELECT cr.*, c.name AS customer_name, c.code AS customer_code,
            inv.invoice_number, i.name AS item_name, i.code AS item_code, cri.qty, cri.unit_price,
            u.full_name AS creator_name,
@@ -284,14 +350,23 @@ $returns = $db->query("
     LEFT JOIN items i ON cri.item_id = i.id
     LEFT JOIN users u ON cr.created_by = u.id
     LEFT JOIN credit_notes cn ON cn.customer_return_id = cr.id
+    WHERE {$retWhereSql}
     ORDER BY cr.id DESC
-")->fetchAll();
+");
+$stmtReturns->execute($retParams);
+$returns = $stmtReturns->fetchAll();
 
-// Fetch auxiliary data for Create Return Form
-$customers = $db->query("SELECT id, code, name FROM customers ORDER BY name ASC")->fetchAll();
-$itemsList = $db->query("SELECT id, code, name, selling_price AS sell_price FROM items WHERE is_active = 1 ORDER BY name ASC")->fetchAll();
-$invoicesList = $db->query("SELECT id, invoice_number, total_amount, balance FROM sales_invoices WHERE status != 'cancelled' ORDER BY id DESC LIMIT 50")->fetchAll();
-$warehouses = $db->query("SELECT id, code, name FROM warehouses WHERE is_active = 1 ORDER BY id ASC")->fetchAll();
+// Fetch auxiliary data for Create Return Form (hanya Barang Jadi aktif & Gudang Barang Jadi)
+$customers = $db->query("SELECT id, code, name FROM customers WHERE is_active = 1 ORDER BY name ASC")->fetchAll();
+$itemsList = $db->query("
+    SELECT i.id, i.code, i.name, i.selling_price AS sell_price
+    FROM items i
+    JOIN item_categories c ON i.category_id = c.id
+    WHERE i.is_active = 1 AND c.type = 'barang_jadi'
+    ORDER BY i.name ASC
+")->fetchAll();
+$invoicesList = $db->query("SELECT id, customer_id, invoice_number, total_amount, balance FROM sales_invoices WHERE status != 'cancelled' ORDER BY id DESC LIMIT 80")->fetchAll();
+$warehouses = $db->query("SELECT id, code, name FROM warehouses WHERE is_active = 1 AND type = 'barang_jadi' ORDER BY id ASC")->fetchAll();
 
 include __DIR__ . '/../../includes/header.php';
 ?>
@@ -339,10 +414,10 @@ include __DIR__ . '/../../includes/header.php';
                     </div>
                     <div class="form-group">
                         <label>Produk / Barang yang Diretur *</label>
-                        <select name="item_id" required>
-                            <option value="">-- Pilih Barang --</option>
+                        <select name="item_id" id="ret_item_id" required onchange="var p=this.options[this.selectedIndex].getAttribute('data-price'); if(p){ document.getElementById('ret_unit_price').value = p; }">
+                            <option value="">-- Pilih Barang Jadi --</option>
                             <?php foreach ($itemsList as $it): ?>
-                                <option value="<?= $it['id'] ?>"><?= e($it['name']) ?> (<?= e($it['code']) ?>)</option>
+                                <option value="<?= $it['id'] ?>" data-price="<?= (float)$it['sell_price'] ?>"><?= e($it['name']) ?> (<?= e($it['code']) ?>)</option>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -352,11 +427,11 @@ include __DIR__ . '/../../includes/header.php';
                     </div>
                     <div class="form-group">
                         <label>Nilai Harga Satuan (Rp) *</label>
-                        <input type="number" step="0.01" min="0" name="unit_price" placeholder="Harga satuan faktur" required>
+                        <input type="number" step="0.01" min="0" name="unit_price" id="ret_unit_price" placeholder="Otomatis dari harga faktur / katalog" required>
                     </div>
                     <div class="form-group" style="grid-column: 1 / -1;">
-                        <label>Alasan Pengembalian / Klaim Garansi *</label>
-                        <input type="text" name="reason" placeholder="Misal: Cacat manufaktur pada panel kontrol / komponen pecah saat ekspedisi" required>
+                        <label>Alasan Pengembalian / Klaim *</label>
+                        <input type="text" name="reason" placeholder="Misal: Kemasan penyok/bocor saat pengiriman ekspedisi / mendekati kedaluwarsa" required>
                     </div>
                     <div class="form-group" style="grid-column: 1 / -1;">
                         <label>Kondisi Fisik Barang &amp; Catatan QC</label>
@@ -372,6 +447,26 @@ include __DIR__ . '/../../includes/header.php';
         </div>
     </details>
 </div>
+
+<!-- Filter Bar Retur -->
+<form action="index.php" method="GET" class="filter-bar sia-filter-bar mb-3">
+    <input type="hidden" name="page" value="receiving_sales/returns">
+    <div class="filter-group">
+        <input type="text" name="q" value="<?= e($retSearch) ?>" placeholder="Cari No. Retur, Pelanggan, Faktur, atau CN..." style="min-width: 260px;">
+    </div>
+    <div class="filter-group">
+        <select name="status" onchange="this.form.submit()">
+            <option value="">-- Semua Status Retur --</option>
+            <option value="pending_approval" <?= $retStatus === 'pending_approval' ? 'selected' : '' ?>>Menunggu Persetujuan</option>
+            <option value="processed" <?= $retStatus === 'processed' ? 'selected' : '' ?>>Selesai &amp; CN Terbit</option>
+            <option value="cancelled" <?= $retStatus === 'cancelled' ? 'selected' : '' ?>>Dibatalkan</option>
+        </select>
+    </div>
+    <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+    <?php if ($retSearch !== '' || $retStatus !== ''): ?>
+        <a href="index.php?page=receiving_sales/returns" class="btn btn-sm btn-secondary">Reset</a>
+    <?php endif; ?>
+</form>
 
 <!-- List of Customer Returns -->
 <div class="card mb-4">
@@ -430,17 +525,21 @@ include __DIR__ . '/../../includes/header.php';
                                 </td>
                                 <td class="text-center">
                                     <?php if ($ret['status'] === 'pending_approval'): ?>
-                                        <button type="button" class="btn btn-sm btn-primary" onclick="openModal('modal-process-return-<?= $ret['id'] ?>')">
-                                            ✓ Proses &amp; CN
-                                        </button>
-                                        <form action="index.php?page=receiving_sales/returns" method="POST" style="display:inline;" data-confirm="Batalkan pengajuan retur <?= e($ret['return_number']) ?>?" data-confirm-title="Konfirmasi Tindakan">
-                                            <?= csrfField() ?>
-                                            <input type="hidden" name="action_cancel_return" value="1">
-                                            <input type="hidden" name="return_id" value="<?= $ret['id'] ?>">
-                                            <button type="submit" class="btn btn-sm btn-danger">
-                                                ✕ Batalkan
-                                            </button>
-                                        </form>
+                                        <div class="btn-group">
+                                            <?php if (hasRole(['Administrator', 'admin', 'finance', 'manager']) && ((int)$ret['created_by'] !== (int)$user['id'] || hasRole(['Administrator', 'admin']))): ?>
+                                                <button type="button" class="btn btn-sm btn-primary" onclick="openModal('modal-process-return-<?= $ret['id'] ?>')">
+                                                    ✓ Proses &amp; CN
+                                                </button>
+                                            <?php endif; ?>
+                                            <form action="index.php?page=receiving_sales/returns" method="POST" style="display:inline;" data-confirm="Batalkan pengajuan retur <?= e($ret['return_number']) ?>?" data-confirm-title="Konfirmasi Tindakan">
+                                                <?= csrfField() ?>
+                                                <input type="hidden" name="action_cancel_return" value="1">
+                                                <input type="hidden" name="return_id" value="<?= $ret['id'] ?>">
+                                                <button type="submit" class="btn btn-sm btn-danger">
+                                                    ✕ Batalkan
+                                                </button>
+                                            </form>
+                                        </div>
                                     <?php else: ?>
                                         <span class="text-muted" style="font-size:12px;">Selesai</span>
                                     <?php endif; ?>
@@ -477,10 +576,17 @@ include __DIR__ . '/../../includes/header.php';
                                 Jumlah: <strong><?= formatNumber((float)$ret['qty']) ?> unit</strong><br>
                                 Total Nilai CN: <strong style="color:#dc2626;"><?= formatRupiah((float)$ret['total_amount']) ?></strong>
                             </div>
+                            <div class="form-group" style="margin-bottom:10px;">
+                                <label style="font-size:11px;">Hasil Pemeriksaan Kondisi Barang *</label>
+                                <select name="item_condition" required>
+                                    <option value="layak_jual">Layak Jual (Kemasan Utuh - Restock ke Gudang BJ)</option>
+                                    <option value="rusak_karantina">Rusak / Tidak Layak Jual (Musnahkan / Karantina - Jangan Restock)</option>
+                                </select>
+                            </div>
                             <div style="margin-bottom:10px;">
                                 <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; cursor:pointer; font-weight:600;">
                                     <input type="checkbox" name="do_restock" value="1" checked style="width:16px; height:16px;">
-                                    Kembalikan stok fisik ke gudang
+                                    Kembalikan stok fisik ke Gudang Barang Jadi (jika layak jual)
                                 </label>
                             </div>
                             <div class="form-group" style="margin-bottom:0;">

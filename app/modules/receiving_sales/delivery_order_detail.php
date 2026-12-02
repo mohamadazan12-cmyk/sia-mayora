@@ -60,6 +60,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $db->beginTransaction();
 
+        if (empty($doItems) && in_array($action, ['set_packed', 'ship_order', 'confirm_delivered'], true)) {
+            throw new Exception("Surat Jalan {$do['do_number']} tidak memiliki detail item (0 item). DO kosong tidak dapat diproses, dikirim, atau diselesaikan.");
+        }
+
         if ($action === 'set_packed' && in_array($do['status'], ['draft', 'picking'])) {
             $db->prepare("UPDATE delivery_orders SET status = 'packed', updated_at = NOW(), updated_by = :uid WHERE id = :id")
                ->execute([':uid' => $user['id'], ':id' => $doId]);
@@ -71,12 +75,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
 
         } elseif ($action === 'ship_order' && in_array($do['status'], ['draft', 'picking', 'packed'])) {
-            // Deduct stock atomically for each item using InventoryService
+            if ($do['do_date'] > date('Y-m-d')) {
+                throw new Exception("Tanggal pengiriman aktual ({$do['do_date']}) berada di masa depan. Pengiriman aktual hanya dapat dilakukan pada atau sebelum tanggal sistem (" . date('d-m-Y') . ").");
+            }
+            // Deduct stock atomically for each item using InventoryService + FEFO batch deduction
             foreach ($doItems as $item) {
+                $qtyToShip = (float)$item['qty_shipped'];
+                $stmtSoiCheck = $db->prepare("SELECT qty_ordered, qty_shipped FROM sales_order_items WHERE id = :id FOR UPDATE");
+                $stmtSoiCheck->execute([':id' => $item['sales_order_item_id']]);
+                $soiRow = $stmtSoiCheck->fetch();
+                if ($soiRow && ($qtyToShip + (float)$soiRow['qty_shipped']) > ((float)$soiRow['qty_ordered'] + 0.0001)) {
+                    throw new Exception("Kuantitas kirim {$item['item_name']} melebihi sisa kuantitas Sales Order.");
+                }
+
+                // FEFO Batch deduction if batches exist in warehouse
+                $stmtBatches = $db->prepare("
+                    SELECT id, current_qty
+                    FROM product_batches
+                    WHERE item_id = :iid AND warehouse_id = :wid
+                      AND status = 'passed'
+                      AND current_qty > 0
+                      AND (expiry_date IS NULL OR expiry_date >= CURDATE())
+                    ORDER BY expiry_date ASC, id ASC
+                    FOR UPDATE
+                ");
+                $stmtBatches->execute([':iid' => $item['item_id'], ':wid' => $do['warehouse_id']]);
+                $batches = $stmtBatches->fetchAll();
+                if (!empty($batches)) {
+                    $totalPassed = array_sum(array_column($batches, 'current_qty'));
+                    if ($totalPassed + 0.0001 < $qtyToShip) {
+                        throw new Exception("Stok batch FEFO lolos QC tidak mencukupi untuk {$item['item_name']} (tersedia: {$totalPassed}, butuh: {$qtyToShip}).");
+                    }
+                    $remToDeduct = $qtyToShip;
+                    foreach ($batches as $b) {
+                        if ($remToDeduct <= 0.0001) break;
+                        $take = min($remToDeduct, (float)$b['current_qty']);
+                        $db->prepare("UPDATE product_batches SET current_qty = current_qty - :take, updated_at = NOW() WHERE id = :bid")
+                           ->execute([':take' => $take, ':bid' => $b['id']]);
+                        $remToDeduct -= $take;
+                    }
+                }
+
                 InventoryService::reduceStock(
                     $item['item_id'],
                     $do['warehouse_id'],
-                    (float)$item['qty_shipped'],
+                    $qtyToShip,
                     'delivery_order',
                     $doId,
                     $do['do_number'],
@@ -88,7 +131,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 // Update sales_order_items qty_shipped
                 $db->prepare("UPDATE sales_order_items SET qty_shipped = qty_shipped + :qty WHERE id = :soi_id")
                    ->execute([
-                       ':qty'    => $item['qty_shipped'],
+                       ':qty'    => $qtyToShip,
                        ':soi_id' => $item['sales_order_item_id'],
                    ]);
             }
@@ -534,4 +577,7 @@ include __DIR__ . '/../../includes/header.php';
     </div>
 </div>
 
+<?php if (isset($_GET['print']) && $_GET['print'] == '1'): ?>
+<script>window.addEventListener('DOMContentLoaded', function() { setTimeout(function() { window.print(); }, 250); });</script>
+<?php endif; ?>
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

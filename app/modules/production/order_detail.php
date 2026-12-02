@@ -236,7 +236,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     );
 
                     // Auto Register Lot Batch for Finished Goods (FEFO Compliance & Product Traceability)
-                    $fgBatchNumber = sprintf('LOT-FG-%s-%s-%03d', preg_replace('/[^A-Za-z0-9]/', '', $pdo['product_code']), date('ymd'), rand(100, 999));
+                    $fgBatchNumber = generateLotNumber('barang_jadi', date('Y-m-d'), $db);
                     $mfgDate = date('Y-m-d');
                     $expDate = date('Y-m-d', strtotime('+12 months')); // 1 year expiry
 

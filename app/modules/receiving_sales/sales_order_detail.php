@@ -49,6 +49,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             header("Location: index.php?page=receiving_sales/sales_order_detail&id={$soId}");
             exit;
         }
+        if ((int)$so['created_by'] === (int)$user['id'] && !hasRole(['Administrator', 'admin'])) {
+            setFlash('error', 'Pelanggaran Pemisahan Tugas (SoD): Pembuat Sales Order tidak dapat menyetujui override kredit pesanannya sendiri.');
+            header("Location: index.php?page=receiving_sales/sales_order_detail&id={$soId}");
+            exit;
+        }
 
         try {
             if ($decision === 'approve') {
@@ -429,4 +434,7 @@ include __DIR__ . '/../../includes/header.php';
     </div>
 </div>
 
+<?php if (isset($_GET['print']) && $_GET['print'] == '1'): ?>
+<script>window.addEventListener('DOMContentLoaded', function() { setTimeout(function() { window.print(); }, 250); });</script>
+<?php endif; ?>
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

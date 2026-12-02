@@ -74,13 +74,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors[] = 'Pelanggan / Distributor wajib dipilih.';
     }
 
-    // Fetch customer credit info
+    if ($soDate > date('Y-m-d')) {
+        $errors[] = 'Tanggal Sales Order tidak boleh berada di masa depan.';
+    }
+    if ($dueDate !== null && $dueDate < $soDate) {
+        $errors[] = 'Target tanggal pengiriman tidak boleh lebih awal dari tanggal Sales Order.';
+    }
+
+    // Fetch customer credit info (harus aktif)
     $stmtCust = $db->prepare("SELECT * FROM customers WHERE id = :id");
     $stmtCust->execute([':id' => $customerId]);
     $customer = $stmtCust->fetch();
 
-    if ($customer && $customer['credit_status'] === 'blocked') {
+    if (!$customer || (int)$customer['is_active'] !== 1) {
+        $errors[] = 'Pelanggan tidak ditemukan atau berstatus non-aktif.';
+    } elseif ($customer['credit_status'] === 'blocked') {
         $errors[] = "Pelanggan '{$customer['name']}' dalam status DIBLOKIR. Tidak dapat membuat pesanan baru.";
+    }
+
+    // Map produk jadi aktif untuk validasi backend (jenis barang jadi & harga valid)
+    $validProductMap = [];
+    foreach ($products as $pr) {
+        $validProductMap[(int)$pr['id']] = $pr;
     }
 
     $validItems = [];
@@ -92,8 +107,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $price = parseDecimal($prices[$idx] ?? 0);
         $n = trim($itemNotes[$idx] ?? '');
 
-        if ($itemId > 0 && $qty > 0 && $price >= 0) {
-            $subtotal = $qty * $price;
+        if ($itemId > 0) {
+            if (!isset($validProductMap[$itemId])) {
+                $errors[] = "Produk ID #{$itemId} bukan Barang Jadi aktif yang dapat dijual.";
+                continue;
+            }
+            if ($qty <= 0) {
+                $errors[] = "Kuantitas untuk {$validProductMap[$itemId]['name']} harus lebih dari 0.";
+                continue;
+            }
+            if ($price <= 0) {
+                $price = (float)$validProductMap[$itemId]['selling_price'];
+            }
+            if ($price <= 0) {
+                $errors[] = "Harga jual untuk {$validProductMap[$itemId]['name']} harus lebih dari 0.";
+                continue;
+            }
+            $subtotal = round($qty * $price, 2);
             $totalAmount += $subtotal;
             $validItems[] = [
                 'item_id'    => $itemId,
@@ -105,23 +135,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    if (empty($validItems)) {
+    if (empty($validItems) && empty($errors)) {
         $errors[] = 'Minimal satu produk dengan kuantitas dan harga valid harus diisi.';
     }
 
-    // Check Credit Limit (PRD 7.2 & 7.3)
+    // Check Credit Limit secara dinamis (Piutang + SO aktif belum ditagih)
     $creditLimitExceeded = false;
     if ($customer && empty($errors)) {
-        $currentUsed = (float)$customer['credit_used'];
-        if ($editSo && (int)$editSo['customer_id'] === $customerId) {
-            // Subtract old SO amount if editing
+        $currentUsed = getCustomerCreditUsed($customerId, $db);
+        if ($editSo && (int)$editSo['customer_id'] === $customerId && in_array($editSo['status'], ['approved', 'picking', 'shipped', 'in_delivery', 'partial'], true)) {
             $currentUsed = max(0, $currentUsed - (float)$editSo['total_amount']);
         }
         $projectedCredit = $currentUsed + $totalAmount;
-        if ($projectedCredit > (float)$customer['credit_limit']) {
+        if ((float)$customer['credit_limit'] > 0 && $projectedCredit > (float)$customer['credit_limit']) {
             $creditLimitExceeded = true;
             if (!$requestOvrd) {
-                $errors[] = "Total pesanan (" . formatRupiah($totalAmount) . ") bersama penggunaan kredit saat ini (" . formatRupiah($currentUsed) . ") melampaui limit kredit pelanggan (" . formatRupiah($customer['credit_limit']) . "). Centang 'Minta Pengabaian Kredit (Credit Override)' untuk mengajukan ke Manajer.";
+                $errors[] = "Total pesanan (" . formatRupiah($totalAmount) . ") bersama penggunaan kredit aktif saat ini (" . formatRupiah($currentUsed) . ") melampaui limit kredit pelanggan (" . formatRupiah($customer['credit_limit']) . "). Centang 'Minta Pengabaian Kredit (Credit Override)' untuk mengajukan ke Manajer.";
             } elseif (empty($overrideNote)) {
                 $errors[] = "Alasan pengajuan override kredit wajib diisi.";
             }
@@ -199,6 +228,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'status'       => $status,
                 ]);
 
+                syncCustomerCreditUsed($customerId, $db);
                 $db->commit();
                 setFlash('success', "Sales Order {$soNumber} berhasil diperbarui dengan status: " . ($status === 'approved' ? 'Disetujui' : 'Menunggu Approval Override Kredit') . ".");
                 header('Location: index.php?page=receiving_sales/sales_order_detail&id=' . $soId);
@@ -268,6 +298,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     'status'       => $status,
                 ]);
 
+                syncCustomerCreditUsed($customerId, $db);
                 $db->commit();
 
                 setFlash('success', "Sales Order {$soNumber} berhasil dibuat dengan status: " . ($status === 'approved' ? 'Disetujui (Siap Kirim)' : 'Menunggu Approval Override Kredit') . ".");

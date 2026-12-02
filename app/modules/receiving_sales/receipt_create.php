@@ -59,11 +59,35 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     $errors = [];
 
+    if (!hasRole(['Administrator', 'admin', 'finance', 'manager'])) {
+        $errors[] = 'Anda tidak berwenang mencatat penerimaan kas pelanggan.';
+    }
     if ($custId <= 0) {
         $errors[] = 'Silakan pilih Pelanggan yang melakukan pembayaran.';
     }
     if (empty($receiptDate)) {
         $errors[] = 'Tanggal penerimaan kas wajib diisi.';
+    } elseif ($receiptDate > date('Y-m-d')) {
+        $errors[] = 'Tanggal penerimaan kas tidak boleh berada di masa depan.';
+    }
+
+    if ($paymentMethod === 'transfer') {
+        if ($bankName === '') {
+            $errors[] = 'Nama bank pengirim/penerima wajib diisi untuk metode Transfer Bank.';
+        }
+        if ($bankRef === '') {
+            $errors[] = 'Nomor referensi / bukti transfer bank wajib diisi untuk metode Transfer Bank.';
+        } else {
+            $stmtDupRef = $db->prepare("SELECT receipt_number FROM customer_receipts WHERE bank_ref = :bref AND status != 'cancelled' LIMIT 1");
+            $stmtDupRef->execute([':bref' => $bankRef]);
+            $dupReceipt = $stmtDupRef->fetchColumn();
+            if ($dupReceipt) {
+                $errors[] = "Nomor referensi bank '{$bankRef}' sudah digunakan pada kwitansi {$dupReceipt}.";
+            }
+        }
+    } elseif ($paymentMethod === 'cash') {
+        $bankName = '';
+        $bankRef = '';
     }
 
     $validAllocations = [];
@@ -107,18 +131,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         try {
             $db->beginTransaction();
 
-            // Generate Receipt Number: CR-YYYYMM-XXXX
-            $yearMonth = date('Ym', strtotime($receiptDate));
-            $prefix = 'CR-' . $yearMonth;
-            $stmtLast = $db->prepare("SELECT receipt_number FROM customer_receipts WHERE receipt_number LIKE :pfx ORDER BY id DESC LIMIT 1");
-            $stmtLast->execute([':pfx' => $prefix . '-%']);
-            $lastCr = $stmtLast->fetchColumn();
-            $seq = 1;
-            if ($lastCr) {
-                $parts = explode('-', $lastCr);
-                $seq = (int)end($parts) + 1;
-            }
-            $receiptNumber = sprintf('%s-%04d', $prefix, $seq);
+            $receiptNumber = generateDocNumber('REC', 'customer_receipts', 'receipt_number');
 
             // Insert Customer Receipt
             $stmtInsertCr = $db->prepare("
@@ -171,9 +184,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ]);
             }
 
-            // Release customer credit_used
-            $db->prepare("UPDATE customers SET credit_used = GREATEST(0, credit_used - :amount) WHERE id = :cust_id")
-               ->execute([':amount' => $totalAmount, ':cust_id' => $custId]);
+            // Sinkronkan credit_used secara dinamis
+            syncCustomerCreditUsed($custId, $db);
 
             // Balanced Accounting Journal:
             // Debit: Kas (1110 / 1100) if cash, or Bank BCA (1120) / Bank Mandiri (1130) if bank/transfer

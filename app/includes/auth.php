@@ -401,31 +401,38 @@ function enforcePageAccess($page) {
             break;
 
         case 'penjualan':
-            if ($module === 'receiving_sales') return true;
+            if ($module === 'receiving_sales') {
+                // Sales tidak diizinkan membuat DO, menerbitkan faktur, atau mencatat penerimaan kas pelanggan
+                if (in_array($subpage, ['delivery_order_create', 'invoice_create', 'receipt_create', 'receipts', 'receipt_detail'], true)) {
+                    denyAccess($page, 'Sales/Penjualan tidak berwenang mengakses atau mencatat Penerimaan Kas, Penerbitan Faktur, maupun Pembuatan Surat Jalan.');
+                }
+                return true;
+            }
             if ($module === 'inventory' && in_array($subpage, ['batches', 'traceability', 'stock', ''])) return true;
             if ($module === 'master_data' && in_array($subpage, ['customers', 'items', 'units', ''])) return true;
-            denyAccess($page, 'Petugas Penjualan hanya berwenang mengakses modul Penerimaan, Penjualan, dan Pelanggan.');
+            denyAccess($page, 'Petugas Penjualan hanya berwenang mengakses modul Pesanan Penjualan, Pemantauan DO/Faktur/Piutang, Pengajuan Retur, Pelanggan, dan Katalog Produk Jadi.');
             break;
 
         case 'gudang':
             if ($module === 'inventory') return true;
             if ($module === 'expenditure_procurement' && (strpos($subpage, 'gr') === 0 || $subpage === 'returns')) return true;
-            if ($module === 'receiving_sales' && strpos($subpage, 'delivery_order') === 0) return true;
+            if ($module === 'receiving_sales' && (strpos($subpage, 'delivery_order') === 0 || in_array($subpage, ['sales_orders', 'sales_order_detail', 'returns'], true))) return true;
             if ($module === 'production' && in_array($subpage, ['material_requisitions', 'material_issues', 'order_detail', 'orders', ''])) return true;
             if ($module === 'master_data' && in_array($subpage, ['warehouses', 'items', 'units', ''])) return true;
-            denyAccess($page, 'Petugas Gudang hanya berwenang mengakses modul Persediaan, Gudang, Penerimaan GR, Material Requisition, dan Pengiriman DO.');
+            denyAccess($page, 'Petugas Gudang hanya berwenang mengakses modul Persediaan, Gudang, Penerimaan GR, Material Requisition, Pengiriman DO, dan Penerimaan Retur.');
             break;
 
         case 'qc':
             if ($module === 'production' && in_array($subpage, ['qc_inspections', 'outputs', 'orders', 'order_detail', ''])) return true;
             if ($module === 'expenditure_procurement' && (strpos($subpage, 'gr') === 0 || $subpage === 'returns')) return true;
+            if ($module === 'receiving_sales' && $subpage === 'returns') return true;
             if ($module === 'inventory' && in_array($subpage, ['batches', 'traceability', 'stock', ''])) return true;
             if ($module === 'master_data' && in_array($subpage, ['boms', 'items', 'units', 'quality_standards', ''])) return true;
-            denyAccess($page, 'Petugas Quality Control (QC) hanya berwenang mengakses modul Pemeriksaan Mutu, Hasil Produksi, dan Batch Traceability.');
+            denyAccess($page, 'Petugas Quality Control (QC) hanya berwenang mengakses modul Pemeriksaan Mutu, Hasil Produksi, Inspeksi Retur, dan Batch Traceability.');
             break;
 
         case 'finance':
-            if ($module === 'receiving_sales' && in_array($subpage, ['receivables', 'receipts', 'receipt_detail', 'receipt_create', 'invoices', 'invoice_detail', ''])) return true;
+            if ($module === 'receiving_sales' && in_array($subpage, ['receivables', 'receipts', 'receipt_detail', 'receipt_create', 'invoices', 'invoice_detail', 'invoice_create', 'returns', 'sales_orders', 'sales_order_detail', 'delivery_orders', 'delivery_order_detail', ''])) return true;
             if ($module === 'expenditure_procurement' && in_array($subpage, ['invoices', 'invoice_detail', 'invoice_create', 'returns', 'payment_requests', 'payments', 'payment_create', ''])) return true;
             if ($module === 'production' && in_array($subpage, ['hpp_summary', 'orders', 'order_detail', ''])) return true;
             if ($module === 'reports' && in_array($subpage, ['journals', 'index', ''])) return true;

@@ -862,15 +862,56 @@ label.required::after {
 
 .form-control, input[type="text"], input[type="email"], input[type="password"], input[type="number"], input[type="date"], select, textarea {
     width: 100%;
-    height: 33px;
+    min-height: 36px;
     border: 1px solid var(--border-color);
     border-radius: 6px;
-    padding: 0 10px;
+    padding: 6px 12px;
     font: inherit;
-    font-size: 12px;
+    font-size: 12.5px;
+    line-height: 1.45;
     color: #111827;
     background-color: #ffffff;
     transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+select, select.form-control {
+    min-height: 38px;
+    height: auto;
+    padding: 7px 32px 7px 12px;
+    line-height: 1.45;
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    background-size: 14px 14px;
+    cursor: pointer;
+    text-overflow: ellipsis;
+}
+
+.filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 16px;
+}
+.filter-bar .filter-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.filter-bar select {
+    width: auto;
+    min-width: 190px;
+    max-width: 100%;
+}
+.btn-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: nowrap;
 }
 
 textarea.form-control, textarea {

@@ -28,19 +28,13 @@ $soQuery = $db->query("
 ");
 $availableSOs = $soQuery->fetchAll();
 
-// Fetch warehouses (default to Gudang Barang Jadi or first warehouse)
-$warehouses = $db->query("SELECT id, code, name FROM warehouses WHERE is_active = 1 ORDER BY id ASC")->fetchAll();
+// Fetch warehouses (hanya Gudang Barang Jadi yang aktif)
+$warehouses = $db->query("SELECT id, code, name, type FROM warehouses WHERE is_active = 1 AND type = 'barang_jadi' ORDER BY id ASC")->fetchAll();
+if (empty($warehouses)) {
+    $warehouses = $db->query("SELECT id, code, name, type FROM warehouses WHERE is_active = 1 ORDER BY id ASC")->fetchAll();
+}
 if ($selectedWarehouseId <= 0 && !empty($warehouses)) {
-    // Try to find warehouse with 'Jadi' in name or fallback to index 1
-    foreach ($warehouses as $wh) {
-        if (stripos($wh['name'], 'Jadi') !== false) {
-            $selectedWarehouseId = $wh['id'];
-            break;
-        }
-    }
-    if ($selectedWarehouseId <= 0) {
-        $selectedWarehouseId = $warehouses[0]['id'];
-    }
+    $selectedWarehouseId = (int)$warehouses[0]['id'];
 }
 
 // If SO is selected, fetch SO details & items with remaining quantities
@@ -103,12 +97,52 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors[] = 'Tidak ada item yang dipilih untuk dikirim.';
     }
 
+    // Verify warehouse is barang_jadi
+    $stmtWhCheck = $db->prepare("SELECT id, name, type, is_active FROM warehouses WHERE id = :id");
+    $stmtWhCheck->execute([':id' => $warehouseId]);
+    $whRecord = $stmtWhCheck->fetch();
+    if (!$whRecord || (int)$whRecord['is_active'] !== 1) {
+        $errors[] = 'Gudang pengeluaran tidak ditemukan atau tidak aktif.';
+    } elseif ($whRecord['type'] !== 'barang_jadi') {
+        $errors[] = "Gudang '{$whRecord['name']}' bertipe '{$whRecord['type']}'. Pengiriman produk jadi hanya boleh dari Gudang Barang Jadi.";
+    }
+
     // Verify SO status
-    $stmtCheck = $db->prepare("SELECT * FROM sales_orders WHERE id = :id FOR UPDATE");
+    $stmtCheck = $db->prepare("SELECT so.*, c.name AS cust_name FROM sales_orders so JOIN customers c ON so.customer_id = c.id WHERE so.id = :id");
     $stmtCheck->execute([':id' => $soId]);
     $soRecord = $stmtCheck->fetch();
-    if (!$soRecord || !in_array($soRecord['status'], ['approved', 'picking', 'shipped'])) {
-        $errors[] = 'Sales Order belum disetujui atau sudah selesai.';
+    if (!$soRecord || !in_array($soRecord['status'], ['approved', 'picking', 'shipped'], true)) {
+        $errors[] = 'Sales Order belum disetujui atau sudah selesai/dibatalkan.';
+    } else {
+        if ($recipientName === '') {
+            $recipientName = $soRecord['cust_name'];
+        }
+    }
+
+    // Check driver/vehicle schedule conflict on the same do_date for active DOs
+    if ($doDate !== '' && ($driverName !== '' || $vehicleNumber !== '')) {
+        $stmtConflict = $db->prepare("
+            SELECT do_number, driver_name, vehicle_number
+            FROM delivery_orders
+            WHERE do_date = :dt
+              AND status IN ('draft', 'picking', 'packed', 'shipped')
+              AND (
+                  (:drv != '' AND LOWER(TRIM(driver_name)) = LOWER(:drv2))
+                  OR (:veh != '' AND LOWER(TRIM(vehicle_number)) = LOWER(:veh2))
+              )
+            LIMIT 1
+        ");
+        $stmtConflict->execute([
+            ':dt'   => $doDate,
+            ':drv'  => $driverName,
+            ':drv2' => $driverName,
+            ':veh'  => $vehicleNumber,
+            ':veh2' => $vehicleNumber,
+        ]);
+        $conflictDo = $stmtConflict->fetch();
+        if ($conflictDo) {
+            $errors[] = "Bentrok jadwal armada pada {$doDate}: Supir/Kendaraan sudah terjadwal pada Surat Jalan aktif {$conflictDo['do_number']} ({$conflictDo['driver_name']} / {$conflictDo['vehicle_number']}).";
+        }
     }
 
     $validItems = [];
@@ -138,11 +172,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $errors[] = "Kuantitas kirim untuk {$origItem['item_name']} ({$qtyShip}) melebihi sisa pesanan ({$remainingQty}).";
         }
 
-        // Check stock availability in selected warehouse
+        // Check stock availability in selected warehouse & QC-passed non-expired FEFO batches
         $stockBalance = InventoryService::getBalance($origItem['item_id'], $warehouseId, $db);
         $availableStock = (float)$stockBalance['qty_available'];
         if ($qtyShip > $availableStock) {
             $errors[] = "Stok tidak mencukupi untuk {$origItem['item_name']} di gudang terpilih! Tersedia: {$availableStock}, dibutuhkan: {$qtyShip}.";
+        }
+
+        // Check FEFO batch availability (tolak karantina/fail/kedaluwarsa jika batch tercatat di gudang)
+        $stmtBatchAll = $db->prepare("SELECT COUNT(*) FROM product_batches WHERE item_id = :iid AND warehouse_id = :wid");
+        $stmtBatchAll->execute([':iid' => $origItem['item_id'], ':wid' => $warehouseId]);
+        $hasBatches = (int)$stmtBatchAll->fetchColumn() > 0;
+        if ($hasBatches) {
+            $stmtBatchOk = $db->prepare("
+                SELECT COALESCE(SUM(current_qty), 0)
+                FROM product_batches
+                WHERE item_id = :iid AND warehouse_id = :wid
+                  AND status = 'passed'
+                  AND current_qty > 0
+                  AND (expiry_date IS NULL OR expiry_date >= CURDATE())
+            ");
+            $stmtBatchOk->execute([':iid' => $origItem['item_id'], ':wid' => $warehouseId]);
+            $passedBatchQty = (float)$stmtBatchOk->fetchColumn();
+            if ($qtyShip > $passedBatchQty + 0.0001) {
+                $errors[] = "Stok batch lolos QC & belum kedaluwarsa untuk {$origItem['item_name']} tidak mencukupi (tersedia di batch FEFO lolos QC: {$passedBatchQty}, dibutuhkan: {$qtyShip}).";
+            }
         }
 
         $validItems[] = [
@@ -161,18 +215,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         try {
             $db->beginTransaction();
 
-            // Generate DO Number: DO-YYYYMM-XXXX
-            $yearMonth = date('Ym', strtotime($doDate));
-            $prefix = 'DO-' . $yearMonth;
-            $stmtLast = $db->prepare("SELECT do_number FROM delivery_orders WHERE do_number LIKE :pfx ORDER BY id DESC LIMIT 1");
-            $stmtLast->execute([':pfx' => $prefix . '-%']);
-            $lastDo = $stmtLast->fetchColumn();
-            $seq = 1;
-            if ($lastDo) {
-                $parts = explode('-', $lastDo);
-                $seq = (int)end($parts) + 1;
-            }
-            $doNumber = sprintf('%s-%04d', $prefix, $seq);
+            $doNumber = generateDocNumber('DO', 'delivery_orders', 'do_number');
 
             // Insert Delivery Order
             $stmtInsert = $db->prepare("
