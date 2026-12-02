@@ -69,6 +69,8 @@ function check(name, cond, detail = '') {
 
     console.log(`=== REAL EDGE BROWSER TEST (${TARGET_BASE}) ===`);
     await cdp.navigate(`${TARGET_BASE}/index.php?page=login`);
+    // Wait extra time for hosting JS challenge redirects (e.g. InfinityFree ?i=1)
+    await sleep(3000);
 
     // Login (or already logged in)
     const loginRes = await cdp.eval(`(() => {
@@ -82,7 +84,7 @@ function check(name, cond, detail = '') {
         f.submit();
         return 'submitted';
     })()`);
-    await sleep(1500);
+    await sleep(2500);
     const afterLoginUrl = await cdp.eval('window.location.href');
     check('Browser login ke dashboard berhasil', (loginRes === 'submitted' || loginRes === 'already-logged-in') && !afterLoginUrl.includes('page=login'), afterLoginUrl);
 

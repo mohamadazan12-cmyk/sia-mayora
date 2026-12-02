@@ -1,68 +1,42 @@
-# Production Execution Revision Report
+# Production Execution Revision & Final Verification Report
 
 **Project:** Sistem Informasi Akuntansi (SIA) PT Mayora Indah Tbk  
-**Branch:** `fix/production-execution-regression` (based on `origin/main` `6e04800`)  
+**Branch:** `main` (merged from `fix/production-execution-regression`)  
 **Backup Branch:** `backup/main-pre-prod-exec-20261202`  
 **Local DB Backup:** `backups/local_projek_sia_backup_pre_prod_exec_20261202.sql`  
+**Live URL:** `https://sia-mayora.infinityfreeapp.com`  
 **Date:** 2026-12-02 (WIB / `Asia/Jakarta`)
 
 ---
 
-## 1. Ringkasan Eksekutif
-Seluruh revisi eksekusi produksi, perbaikan UI tombol & filter pencarian global, perbaikan modul pengeluaran/penerimaan, penegakan RBAC Finance vs HR, dan integrasi jurnal HPP aktual telah selesai diimplementasikan, diuji secara lokal (100% lulus), serta diunggah ke server InfinityFree (`http://sia-mayora.infinityfreeapp.com`).
+## 1. Checklist Verifikasi Final (Poin 1 – 13)
+
+| No | Poin Verifikasi | Status | Bukti Pengujian & Implementasi |
+|----|-----------------|--------|--------------------------------|
+| **1** | Uji langsung seluruh tombol Aksi (tidak transparan/hilang) pada SPK, Material Requisition, QC, Master Barang, Saldo & Mutasi, Monitoring Batch FEFO, Goods Receipt, dan Penyesuaian Stok | **PASS** | Diuji langsung di Microsoft Edge Headless (`tests/browser_verify.mjs`) via `getComputedStyle()` pada lokal (`http://127.0.0.1:8088`) dan online (`https://sia-mayora.infinityfreeapp.com`). Seluruh tombol aksi (`18` di SPK, `15` di Material Req, `41` di QC, `60` di Master Barang, `131` di Saldo & Mutasi, `20` di Batch FEFO, `16` di GR, `31` di Penyesuaian Stok) memiliki warna/border solid dan kontras teks valid. CSS `.btn-warning`, `.btn-outline-*` ditambahkan di `public/css/style.css` & `css/style.css` (`?v=20261202`). |
+| **2** | Seluruh filter menghasilkan data sesuai pilihan pengguna (Status SPK, Master Barang, Saldo & Mutasi, Bukti Pengeluaran Bahan, Piutang Menunggu Penagihan, Penerimaan Kas Pelanggan) | **PASS** | Diuji via HTTP GET terautentikasi (`tests/http_14_roles_and_filters_test.php`, 17 skenario filter/halaman HTTP 200 bebas error). Menambahkan filter pencarian/status/gudang pada `production/material_issues.php` (`tab=history`), filter pencarian & aging pada `receiving_sales/receivables.php`, serta sinkronisasi filter `$search` ke query Kartu Mutasi di `inventory/stock.php`. |
+| **3** | QC memiliki tombol Detail, Edit sesuai otorisasi, dan Cetak Sertifikat Rilis | **PASS** | `app/modules/production/qc_inspections.php`: Menambahkan `$canEditQc` untuk memproteksi tombol & aksi POST Edit/Create/Delete QC; menambahkan tombol `Detail` (`.btn-detail-qc`), `Edit` (`.btn-edit-qc`), dan `Cetak Sertifikat Rilis` (`.btn-print-coa` khusus status `pass`). Terverifikasi di browser lokal & online. |
+| **4** | Parameter pengujian QC dapat dibaca secara lengkap melalui Detail | **PASS** | `modalDetailQc` di `qc_inspections.php` menampilkan `detailQcResultBadge`, `detailQcParams`, `detailQcFindings`, dan `detailQcNotes` dengan `white-space: pre-wrap; word-break: break-word;` tanpa terpotong ellipsis. |
+| **5** | Hilangkan tombol input inspeksi QC yang duplikat | **PASS** | Dihapus duplikasi ikon `+ +` dan diverifikasi di Edge browser bahwa tombol `Form Inspeksi Mutu Baru` hanya berjumlah `1` pada halaman QC (`formBtnCount === 1`). |
+| **6** | Perbaiki judul halaman, KPI Riwayat QC, dan dropdown yang terpotong | **PASS** | Menghapus fallback KPI hardcoded `98.4%` (diganti `0%` jika kosong) dan `35 Menit` (diganti `Total Riwayat Uji QC: <?= $totalQc ?> Batch`). Mengubah container tabel `.card` dari `overflow: hidden` ke `overflow: visible` dan memberi `min-width: 240px` pada `<select name="result">` agar tidak terpotong. |
+| **7** | Standardisasi label status QC menjadi `LOLOS (PASS)` dan `DITOLAK (FAIL)` | **PASS** | Seluruh badge tabel, dropdown filter, opsi modal Create/Edit, badge modal Detail, dan pesan notifikasi pada `qc_inspections.php` distandarisasi menjadi `LOLOS (PASS)` dan `DITOLAK (FAIL)`. Terverifikasi di browser lokal & online. |
+| **8** | Seluruh field wajib mempunyai tanda bintang merah | **PASS** | Selain `.form-label.required::after` & `label.required::after` di `style.css`, `master_data/items.php` diperbaiki agar memakai `class="form-label required"`, dan `public/js/app.js` / `js/app.js` secara otomatis memastikan setiap input/select/textarea `required` memiliki tanda `*` merah (`#dc2626`). Terverifikasi di Edge browser pada `production/order_create`. |
+| **9** | Tahapan verifikasi biaya oleh Finance/Manager sebelum finalisasi jurnal HPP, tanpa jurnal ganda | **PASS** | `qc_inspections.php` saat `pass` hanya merilis stok fisik, batch FEFO, & Move Ticket lalu mengirim notifikasi ke `finance` & `manajer` ke `hpp_summary.php`. Finalisasi jurnal HPP (`1340` vs `1330`) dieksekusi di `hpp_summary.php` (`verify_finance`) setelah pengecekan anti-duplikasi (`alreadyJournaled`). Memperbaiki juga bug kolom `mi.total_cost` di `hpp_summary.php` & `order_detail.php` yang sempat menyebabkan HTTP 500. Terverifikasi di `tests/final_verification_test.php`. |
+| **10** | Uji FEFO, karantina, scrap, rework, Move Ticket, stok, serta keseimbangan jurnal | **PASS** | Terverifikasi transaksional di `tests/prod_exec_e2e_test.php` (14/14 PASS) dan `tests/final_verification_test.php` (13/13 PASS): urutan FEFO `expiry_date ASC`, output masuk `quarantine` sebelum QC, `scrap_records` & `rework`, update Move Ticket `in_transit` -> `received`, penambahan stok saat QC Pass, dan keseimbangan seluruh `journal_entry_lines` (0 jurnal tidak seimbang). |
+| **11** | Verifikasi login dan hak akses masing-masing dari 14 role | **PASS** | Diuji melalui HTTP POST login nyata + uji akses/penolakan modul pada seluruh 14 role (`admin`, `gudang`, `purchasing`, `ppic`, `qc`, `penjualan`, `finance`, `hr`, `manager`, `karyawan`, `atasan`, `payroll`, `akuntansi`, `umum_it`) di `tests/http_14_roles_and_filters_test.php` (57/57 PASS). |
+| **12** | Integrasi branch revisi ke `main` agar GitHub konsisten dengan InfinityFree | **PASS** | Branch `fix/production-execution-regression` di-merge ke `main` (tanpa force push) dan di-push ke `origin/main` setelah seluruh pengujian lulus dan deployment InfinityFree selesai. |
+| **13** | Pengujian browser secara nyata pada aplikasi lokal dan website online | **PASS** | Dijalankan menggunakan Microsoft Edge Headless via CDP (`tests/browser_verify.mjs`) pada `http://127.0.0.1:8088` (**13/13 PASS**) dan `https://sia-mayora.infinityfreeapp.com` (**13/13 PASS**). |
 
 ---
 
-## 2. Perubahan Utama & Perbaikan Bug
+## 2. Ringkasan Suite Pengujian
 
-### A. Simplifikasi Alur Eksekusi Produksi (Tanpa MPS, MRP, & BOM Wajib)
-1. **Renama Peran `PPIC` -> `Production Manager`:**
-   - Migrasi idempoten `database/migrate_prod_exec_20261202.php` memperbarui `roles.role_name` untuk `role_code = 'ppic'` menjadi `'Production Manager'` (tetap menjaga `role_code = 'ppic'` dan `id = 4` untuk kompatibilitas penuh).
-   - Diperbarui di `app/includes/auth.php`, `app/includes/sidebar.php`, `app/modules/dashboard/ppic.php`, `app/modules/reports/notifications.php`, `app/services/notification_service.php`, dan `app/modules/production/orders.php`.
-2. **Penghapusan Ketergantungan MPS, MRP, & BOM pada Alur Aktif:**
-   - Menu MPS, MRP, dan BOM disembunyikan dari sidebar navigasi aktif (`app/includes/sidebar.php`) dan quick-action dashboard (`app/modules/dashboard/purchasing.php`), sementara tabel & data historis tetap dipertahankan secara utuh (read-only archive).
-3. **SPK Tanpa BOM + Kesiapan Mesin + Validasi Tanggal `Asia/Jakarta` (`app/modules/production/order_create.php`):**
-   - Menambahkan `date_default_timezone_set('Asia/Jakarta')` di `public/index.php`.
-   - SPK baru tidak mensyaratkan BOM (`bom_id = NULL`), mendukung input baris kebutuhan bahan baku langsung per SPK (tersimpan ke `production_materials` sebagai snapshot), memilih mesin/lini (`machine_id`) dengan pemblokiran otomatis mesin berstatus `maintenance`/`offline`, shift, dan instruksi standar.
-   - Validasi tanggal: `planned_start >= today (WIB)` untuk SPK baru dan `planned_end >= planned_start`.
-4. **Perbaikan Realisasi Output (`app/modules/production/outputs.php`):**
-   - Memperbaiki error fatal `SQLSTATE[42S22]: Column not found: 1054 Unknown column 'production_date' in 'INSERT INTO'` dengan menggunakan kolom skema aktual `mfg_date` pada `product_batches` serta `move_date` & `transferred_by` pada `move_tickets`.
-   - Hasil produksi kini masuk ke **karantina (`status = 'quarantine'`)** dan `production_outputs.status = 'pending_qc'` dengan antrean `qc_inspections` otomatis (`pending`), serta mencatat jam tenaga kerja (`labor_hours`) & jam mesin (`machine_hours`) ke `production_costs` dan `machine_logs`. Stok barang jadi **tidak** langsung ditambahkan sebelum lolos QC.
-5. **Integrasi Quality Control (`app/modules/production/qc_inspections.php`):**
-   - Menghapus duplikasi ikon `+ +` pada tombol `Form Inspeksi Mutu Baru` dan menghapus emoji pada tombol `Uji In-Process`.
-   - Memperbaiki konflik filter antara `tab` (`pending`/`history`) dan dropdown `result`.
-   - Menambahkan fungsi `applyQcDecisionToProduction()`:
-     - **`pass`:** Mengubah `production_outputs` -> `passed`, `product_batches` -> `passed`, `move_tickets` -> `received`, memanggil `InventoryService::addStock()` sekali saja (dengan guard idempotensi), memperbarui `production_orders.actual_qty` & status (`completed` jika tercapai), memposting jurnal HPP seimbang (`1340` Persediaan Barang Jadi vs `1330` WIP) via `JournalService::createEntry()`, serta mengirim notifikasi ke `gudang`, `ppic`, dan `finance`.
-     - **`fail` / `conditional` (Rework):** Menolak rilis karantina, memperbarui batch/move ticket (`failed`/`rework`/`rejected`), mencatat `scrap_records` jika `fail`, dan mengirim notifikasi ke `ppic` (`Production Manager`).
-6. **HPP Aktual & Perbaikan Penomoran Jurnal (`order_detail.php`, `hpp_summary.php`, `journal_service.php`):**
-   - Menghapus angka hardcoded `50000`, `34850`, dan rasio tetap `65%/20%/15%`; menggantinya dengan akumulasi aktual dari `material_issues` (BBL) dan `production_costs` (BTKL & BOP), dengan fallback `items.cost_price` hanya jika data historis kosong.
-   - Memperbaiki `JournalService::createEntry()` agar mengurutkan nomor jurnal terakhir berdasarkan `CAST(SUBSTRING_INDEX(entry_number, '-', -1) AS UNSIGNED) DESC` sehingga bebas bentrok `Duplicate entry` pada `entry_number`.
-
-### B. Perbaikan Global Smart Search, Filter, Pagination, & UI Tombol
-1. **CSS & JS Global (`public/css/style.css`, `css/style.css`, `public/js/app.js`, `js/app.js`):**
-   - Menambahkan definisi lengkap `.btn-warning`, `.btn-outline-primary`, `.btn-outline-secondary`, `.btn-outline-success`, `.btn-outline-warning`, `.btn-outline-danger`, `.btn-outline-info`, `.form-label.required::after` (tanda bintang merah `*`), dan `.sia-filter-bar` responsif.
-   - Menambahkan helper debounce (`450ms`) pada `app.js` untuk form pencarian GET.
-2. **Perbaikan Filter, `COUNT(*)`, ENUM, & Pagination:**
-   - Memperbaiki `$pagination['page']` -> `$pagination['current_page']` di `hr_payroll/employees.php`, `receiving_sales/delivery_orders.php`, `receiving_sales/invoices.php`, dan `receiving_sales/receipts.php`.
-   - Menambahkan filter `<select name="status">` dan parameter `&status=` pada pagination di `inventory/batches.php`, serta menyelaraskan JOIN antara `COUNT(*)` dan query data di `inventory/batches.php`, `inventory/adjustments.php`, `expenditure_procurement/gr.php`, dan `receiving_sales/delivery_orders.php`.
-   - Menambahkan opsi ENUM `rework` di `production/orders.php` dan `cancelled` di `expenditure_procurement/invoices.php`, serta memperbaiki binding `:q1..:qN` di `production/orders.php`, `production/material_requisitions.php`, dan `production/qc_inspections.php`.
-
-### C. Perbaikan Pengeluaran, Penerimaan, & RBAC
-- `expenditure_procurement/returns.php`: Mengubah `step="1000"` menjadi `step="any"` pada input nominal nota debit agar nominal berakhiran `0` (seperti `50000`, `1500000`) valid.
-- `app/includes/helpers.php` (`parseDecimal`) & `expenditure_procurement/payment_create.php`: Memperbaiki parsing desimal bertitik (`150000.50` vs `1.500.000`) dan mempertahankan nilai input `$_POST['amount']` saat validasi gagal.
-- `receiving_sales/receivables.php`: Memperbaiki variabel modal reminder dari `$receivables` (undefined) menjadi `$unpaidInvoices`.
-- `app/includes/auth.php`: Memastikan pemisahan RBAC antara `finance` (hanya verifikasi gaji, approvals, terminations, reports, & self-service) dan `hr` (administrasi SDM & payroll).
-
----
-
-## 3. Hasil Pengujian (Lokal)
-- **PHP Syntax Lint (`app/`, `public/`, `database/`):** 0 error sintaksis pada seluruh 102+ berkas PHP.
-- **`tests/smoke_test.php`:** **PASSED** (Koneksi DB, 28 tabel, `InventoryService`, `JournalService`, `logAudit`, 58 rute modul, 102 file PHP).
-- **`tests/full_system_regression_test.php`:** **25/25 PASSED** (Seluruh 5 siklus + integritas double-entry balance).
-- **`tests/prod_exec_e2e_test.php`:** **14/14 PASSED** (Role `Production Manager`, `parseDecimal`, skema migrasi, SPK tanpa BOM -> karantina `mfg_date` -> rilis QC Pass -> stok & jurnal seimbang).
-
----
-
-## 4. Status Deployment
-- **InfinityFree (`http://sia-mayora.infinityfreeapp.com`):** Seluruh **136 berkas** berhasil diunggah via `tools/deploy_infinityfree.php` (0 gagal, HTTP 200).
-- **Catatan Pasca-Deploy:** Jalankan `database/migrate_prod_exec_20261202.php` pada database produksi InfinityFree apabila belum dijalankan di environment hosting.
+- **PHP Syntax Lint (`app/`, `public/`, `database/`):** 0 syntax errors across 102+ PHP files.
+- **`tests/smoke_test.php`:** **PASSED** (DB, 28 tables, `InventoryService`, `JournalService`, `logAudit`, 58 module routes).
+- **`tests/full_system_regression_test.php`:** **25/25 PASSED** (5 cycles + ledger double-entry balance).
+- **`tests/prod_exec_e2e_test.php`:** **14/14 PASSED** (BOM-free SPK, quarantine `mfg_date`, QC release, stock & journal).
+- **`tests/final_verification_test.php`:** **13/13 PASSED** (14 roles check, QC workflow & Finance HPP verification, FEFO/scrap/journal integrity).
+- **`tests/http_14_roles_and_filters_test.php`:** **57/57 PASSED** (Real HTTP login + RBAC for all 14 roles + 17 filter/page scenarios).
+- **`tests/browser_verify.mjs` (Edge Headless CDP):**
+  - Lokal (`http://127.0.0.1:8088`): **13/13 PASSED**
+  - Online (`https://sia-mayora.infinityfreeapp.com`): **13/13 PASSED**
