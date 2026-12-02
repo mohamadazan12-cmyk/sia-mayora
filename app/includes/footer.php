@@ -157,6 +157,6 @@
 </script>
 <?php endif; ?>
 
-<script src="js/app.js"></script>
+<script src="js/app.js?v=20261202"></script>
 </body>
 </html>

@@ -324,15 +324,15 @@ include __DIR__ . '/../../includes/header.php';
                 <input type="hidden" name="item_id" value="<?= $editItem['id'] ?? 0 ?>">
                 <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap:15px;">
                     <div class="form-group">
-                        <label>Kode Barang / SKU *</label>
+                        <label class="form-label required">Kode Barang / SKU</label>
                         <input type="text" name="code" value="<?= e($editItem['code'] ?? '') ?>" placeholder="Misal: BB-001 / BJ-001" required>
                     </div>
                     <div class="form-group" style="grid-column: span 2;">
-                        <label>Nama Barang / Deskripsi *</label>
+                        <label class="form-label required">Nama Barang / Deskripsi</label>
                         <input type="text" name="name" value="<?= e($editItem['name'] ?? '') ?>" placeholder="Misal: Terigu Segitiga Biru 25kg" required>
                     </div>
                     <div class="form-group">
-                        <label>Kategori Barang *</label>
+                        <label class="form-label required">Kategori Barang</label>
                         <select name="category_id" required>
                             <option value="">-- Pilih Kategori --</option>
                             <?php foreach ($categories as $cat): ?>
@@ -343,7 +343,7 @@ include __DIR__ . '/../../includes/header.php';
                         </select>
                     </div>
                     <div class="form-group">
-                        <label>Satuan Satuan (Unit) *</label>
+                        <label class="form-label required">Satuan (Unit)</label>
                         <select name="unit_id" required>
                             <option value="">-- Pilih Satuan --</option>
                             <?php foreach ($units as $u): ?>

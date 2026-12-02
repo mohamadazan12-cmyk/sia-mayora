@@ -77,6 +77,10 @@ if ($whFilter > 0) {
     $movWhere[] = 'sm.warehouse_id = :mov_wh_id';
     $movParams[':mov_wh_id'] = $whFilter;
 }
+if ($search !== '') {
+    $movWhere[] = '(i.code LIKE :mq OR i.name LIKE :mq OR sm.ref_number LIKE :mq)';
+    $movParams[':mq'] = "%{$search}%";
+}
 
 $movWhereSql = implode(' AND ', $movWhere);
 
@@ -137,7 +141,7 @@ include __DIR__ . '/../../includes/header.php';
         <input type="text" name="q" value="<?= e($search) ?>" placeholder="Cari kode atau nama barang..." style="min-width:240px;">
     </div>
     <div class="filter-group">
-        <select name="wh_id">
+        <select name="wh_id" onchange="this.form.submit()">
             <option value="">-- Semua Gudang Penyimpanan --</option>
             <?php foreach ($warehouses as $wh): ?>
                 <option value="<?= $wh['id'] ?>" <?= $whFilter === (int)$wh['id'] ? 'selected' : '' ?>>
@@ -147,7 +151,7 @@ include __DIR__ . '/../../includes/header.php';
         </select>
     </div>
     <div class="filter-group" style="display:flex; align-items:center; gap:6px;">
-        <input type="checkbox" name="low_stock" value="1" <?= $lowStockOnly ? 'checked' : '' ?> id="chk_low">
+        <input type="checkbox" name="low_stock" value="1" <?= $lowStockOnly ? 'checked' : '' ?> id="chk_low" onchange="this.form.submit()">
         <label for="chk_low" style="margin-bottom:0; font-size:13px; cursor:pointer;">Hanya Stok Rendah</label>
     </div>
     <button type="submit" class="btn btn-secondary btn-sm">Filter</button>

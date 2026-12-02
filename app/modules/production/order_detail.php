@@ -273,7 +273,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 ]);
 
                 // Hitung HPP Aktual dari Pemakaian Bahan (material_issues) + Biaya Tenaga Kerja & BOP (production_costs)
-                $stmtMatActual = $db->prepare("SELECT COALESCE(SUM(total_cost), 0) FROM material_issues WHERE production_order_id = :id");
+                $stmtMatActual = $db->prepare("
+                    SELECT COALESCE(SUM(mii.qty * COALESCE(i.cost_price, 0)), 0)
+                    FROM material_issue_items mii
+                    JOIN material_issues mi ON mii.material_issue_id = mi.id
+                    JOIN items i ON mii.item_id = i.id
+                    WHERE mi.production_order_id = :id AND mi.status != 'cancelled'
+                ");
                 $stmtMatActual->execute([':id' => $pdoId]);
                 $matCostTotal = (float)$stmtMatActual->fetchColumn();
 
@@ -303,8 +309,16 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     ]);
                 }
 
-                // Accounting Journal for Finished Goods Production
-                if ($totalProdValue > 0) {
+                // Accounting Journal for Finished Goods Production (hanya jika belum ada jurnal HPP untuk SPK ini)
+                $stmtDupJ = $db->prepare("
+                    SELECT COUNT(*) FROM journal_entries
+                    WHERE (ref_type IN ('production_hpp', 'production_order') AND ref_id = :id1)
+                       OR (ref_type = 'production_qc_release' AND ref_id IN (SELECT id FROM production_outputs WHERE production_order_id = :id2))
+                ");
+                $stmtDupJ->execute([':id1' => $pdoId, ':id2' => $pdoId]);
+                $hasExistingHppJournal = (int)$stmtDupJ->fetchColumn() > 0;
+
+                if ($totalProdValue > 0 && !$hasExistingHppJournal) {
                     $accBarangJadi = JournalService::requireAccountIdByCode('1340', $db);
                     $accWip        = JournalService::requireAccountIdByCode(['1330', '5200', '5100'], $db);
 

@@ -65,6 +65,28 @@ $agingQuery = $db->query("
 ");
 $unpaidInvoices = $agingQuery->fetchAll();
 
+// Filter Piutang Menunggu Penagihan (tetap hitung total aging dari seluruh piutang aktif)
+$arSearch = trim($_GET['q'] ?? '');
+$arAging  = trim($_GET['aging'] ?? '');
+
+$filteredInvoices = array_values(array_filter($unpaidInvoices, function ($row) use ($arSearch, $arAging) {
+    if ($arSearch !== '') {
+        $needle = mb_strtolower($arSearch);
+        $haystack = mb_strtolower(($row['invoice_number'] ?? '') . ' ' . ($row['customer_name'] ?? '') . ' ' . ($row['customer_code'] ?? ''));
+        if (mb_strpos($haystack, $needle) === false) {
+            return false;
+        }
+    }
+    if ($arAging !== '') {
+        if ($arAging === 'overdue') {
+            if ((int)$row['days_overdue'] <= 0) return false;
+        } elseif (($row['aging_bucket'] ?? '') !== $arAging) {
+            return false;
+        }
+    }
+    return true;
+}));
+
 // Calculate Aging Totals
 $totals = [
     'current' => 0.0,
@@ -135,11 +157,34 @@ include __DIR__ . '/../../includes/header.php';
     </div>
 </div>
 
+<!-- Filter Bar Piutang -->
+<form action="index.php" method="GET" class="filter-bar sia-filter-bar" style="margin-bottom: 16px;">
+    <input type="hidden" name="page" value="receiving_sales/receivables">
+    <div class="filter-group">
+        <input type="text" name="q" value="<?= e($arSearch) ?>" placeholder="Cari No. Faktur atau Nama Pelanggan..." style="min-width: 260px;">
+    </div>
+    <div class="filter-group">
+        <select name="aging" onchange="this.form.submit()">
+            <option value="">-- Semua Kategori Aging --</option>
+            <option value="current" <?= $arAging === 'current' ? 'selected' : '' ?>>Lancar (&le; Jatuh Tempo)</option>
+            <option value="overdue" <?= $arAging === 'overdue' ? 'selected' : '' ?>>Semua Lewat Jatuh Tempo (Overdue)</option>
+            <option value="1_30" <?= $arAging === '1_30' ? 'selected' : '' ?>>Menunggak 1 - 30 Hari</option>
+            <option value="31_60" <?= $arAging === '31_60' ? 'selected' : '' ?>>Menunggak 31 - 60 Hari</option>
+            <option value="61_90" <?= $arAging === '61_90' ? 'selected' : '' ?>>Menunggak 61 - 90 Hari</option>
+            <option value="over_90" <?= $arAging === 'over_90' ? 'selected' : '' ?>>Macet (&gt; 90 Hari)</option>
+        </select>
+    </div>
+    <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+    <?php if ($arSearch !== '' || $arAging !== ''): ?>
+        <a href="index.php?page=receiving_sales/receivables" class="btn btn-sm btn-secondary">Reset</a>
+    <?php endif; ?>
+</form>
+
 <!-- Outstanding Invoices Table -->
 <div class="card mb-4">
     <div class="card-header" style="display:flex; justify-content:space-between; align-items:center;">
         <h2 class="card-title">Daftar Faktur Belum Lunas (Outstanding Invoices)</h2>
-        <span class="badge badge-info"><?= count($unpaidInvoices) ?> Faktur Menunggu Pembayaran</span>
+        <span class="badge badge-info"><?= count($filteredInvoices) ?> Faktur Menunggu Pembayaran</span>
     </div>
     <div class="card-body" style="padding:0;">
         <div class="table-responsive">
@@ -158,14 +203,14 @@ include __DIR__ . '/../../includes/header.php';
                     </tr>
                 </thead>
                 <tbody>
-                    <?php if (empty($unpaidInvoices)): ?>
+                    <?php if (empty($filteredInvoices)): ?>
                         <tr>
-                            <td colspan="9" class="text-center" style="padding:30px; color:#16a34a; font-weight:600;">
-                                ✓ Luar biasa! Seluruh faktur penjualan telah lunas. Tidak ada piutang tertunggak saat ini.
+                            <td colspan="9" class="text-center" style="padding:30px; color:#64748b; font-weight:600;">
+                                <?= ($arSearch !== '' || $arAging !== '') ? 'Tidak ada faktur piutang yang sesuai filter.' : '✓ Luar biasa! Seluruh faktur penjualan telah lunas. Tidak ada piutang tertunggak saat ini.' ?>
                             </td>
                         </tr>
                     <?php else: ?>
-                        <?php foreach ($unpaidInvoices as $inv): ?>
+                        <?php foreach ($filteredInvoices as $inv): ?>
                             <?php 
                                 $days = (int)$inv['days_overdue'];
                                 $isDue = $days > 0;

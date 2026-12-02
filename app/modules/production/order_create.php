@@ -372,6 +372,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_order'])) {
 if (empty($materialRows)) {
     $materialRows = [['item_id' => 0, 'qty_planned' => '', 'notes' => '']];
 }
+
+include __DIR__ . '/../../includes/header.php';
 ?>
 
 <style>
@@ -805,3 +807,5 @@ if (empty($materialRows)) {
     }
 })();
 </script>
+
+<?php include __DIR__ . '/../../includes/footer.php'; ?>

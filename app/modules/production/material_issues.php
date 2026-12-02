@@ -328,17 +328,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel_issue']
     }
 }
 
-// Fetch Riwayat Material Issues
-$issues = $db->query("
+// Fetch Riwayat Material Issues (with Smart Search & Filter)
+$miSearch = trim($_GET['q'] ?? '');
+$miStatus = trim($_GET['status'] ?? '');
+$miWh     = (int)($_GET['wh_id'] ?? 0);
+
+$miWhere = ['1=1'];
+$miParams = [];
+if ($miSearch !== '') {
+    $miWhere[] = '(mi.issue_number LIKE :q1 OR pdo.po_number LIKE :q2 OR i.name LIKE :q3 OR u.full_name LIKE :q4)';
+    $miParams[':q1'] = "%{$miSearch}%";
+    $miParams[':q2'] = "%{$miSearch}%";
+    $miParams[':q3'] = "%{$miSearch}%";
+    $miParams[':q4'] = "%{$miSearch}%";
+}
+if ($miStatus !== '') {
+    $miWhere[] = 'mi.status = :status';
+    $miParams[':status'] = $miStatus;
+}
+if ($miWh > 0) {
+    $miWhere[] = 'mi.warehouse_id = :wh_id';
+    $miParams[':wh_id'] = $miWh;
+}
+$miWhereSql = implode(' AND ', $miWhere);
+
+$stmtIssues = $db->prepare("
     SELECT mi.*, pdo.po_number, i.name AS product_name, w.name AS warehouse_name, u.full_name AS issuer_name
     FROM material_issues mi
     JOIN production_orders pdo ON mi.production_order_id = pdo.id
     JOIN items i ON pdo.product_item_id = i.id
     JOIN warehouses w ON mi.warehouse_id = w.id
     LEFT JOIN users u ON mi.created_by = u.id
+    WHERE {$miWhereSql}
     ORDER BY mi.id DESC
-    LIMIT 25
-")->fetchAll();
+    LIMIT 50
+");
+$stmtIssues->execute($miParams);
+$issues = $stmtIssues->fetchAll();
+
+$miWarehouses = $db->query("SELECT id, name FROM warehouses WHERE is_active = 1 ORDER BY name ASC")->fetchAll();
 
 $issueItemsMap = [];
 if (!empty($issues)) {
@@ -639,6 +667,33 @@ include __DIR__ . '/../../includes/header.php';
 <!-- TAB 2: RIWAYAT BUKTI PENGELUARAN (SLIPS)       -->
 <!-- ============================================== -->
 <?php elseif ($activeTab === 'history'): ?>
+
+    <form action="index.php" method="GET" class="filter-bar sia-filter-bar" style="margin-bottom: 16px;">
+        <input type="hidden" name="page" value="production/material_issues">
+        <input type="hidden" name="tab" value="history">
+        <div class="filter-group">
+            <input type="text" name="q" value="<?= e($miSearch) ?>" placeholder="Cari No. MI, SPK, produk, petugas..." style="min-width: 240px;">
+        </div>
+        <div class="filter-group">
+            <select name="status" onchange="this.form.submit()">
+                <option value="">-- Semua Status --</option>
+                <option value="issued" <?= $miStatus === 'issued' ? 'selected' : '' ?>>Dikeluarkan (Issued)</option>
+                <option value="cancelled" <?= $miStatus === 'cancelled' ? 'selected' : '' ?>>Dibatalkan (Cancelled)</option>
+            </select>
+        </div>
+        <div class="filter-group">
+            <select name="wh_id" onchange="this.form.submit()">
+                <option value="">-- Semua Gudang Asal --</option>
+                <?php foreach ($miWarehouses as $wh): ?>
+                    <option value="<?= $wh['id'] ?>" <?= $miWh === (int)$wh['id'] ? 'selected' : '' ?>><?= e($wh['name']) ?></option>
+                <?php endforeach; ?>
+            </select>
+        </div>
+        <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+        <?php if ($miSearch !== '' || $miStatus !== '' || $miWh > 0): ?>
+            <a href="index.php?page=production/material_issues&tab=history" class="btn btn-sm btn-secondary">Reset</a>
+        <?php endif; ?>
+    </form>
 
     <div class="card" style="border-radius: 10px; overflow: hidden;">
         <div class="card-header" style="background: #f8fafc; padding: 14px 18px; display: flex; justify-content: space-between; align-items: center;">
