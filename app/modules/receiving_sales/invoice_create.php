@@ -13,14 +13,15 @@ $user = currentUser();
 $selectedDoId = (int)($_GET['do_id'] ?? 0);
 $selectedSoId = (int)($_GET['so_id'] ?? 0);
 
-// Fetch shipped or delivered DOs that don't have an invoice yet
+// Fetch shipped or delivered DOs with items that don't have an active invoice yet
 $availableDOs = $db->query("
     SELECT do_tab.id, do_tab.do_number, do_tab.do_date, so.so_number, c.name AS customer_name, c.code AS customer_code
     FROM delivery_orders do_tab
     JOIN sales_orders so ON do_tab.sales_order_id = so.id
     JOIN customers c ON so.customer_id = c.id
-    LEFT JOIN sales_invoices inv ON inv.delivery_order_id = do_tab.id
-    WHERE do_tab.status IN ('shipped', 'delivered') AND inv.id IS NULL
+    WHERE do_tab.status IN ('shipped', 'delivered')
+      AND EXISTS (SELECT 1 FROM delivery_order_items doi WHERE doi.delivery_order_id = do_tab.id)
+      AND NOT EXISTS (SELECT 1 FROM sales_invoices inv WHERE inv.delivery_order_id = do_tab.id AND inv.status != 'cancelled')
     ORDER BY do_tab.id DESC
 ")->fetchAll();
 
@@ -85,8 +86,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     $errors = [];
 
-    if ($soId <= 0 || $custId <= 0) {
-        $errors[] = 'Data Pesanan dan Pelanggan tidak valid.';
+    if (!hasRole(['Administrator', 'admin', 'finance', 'manager'])) {
+        $errors[] = 'Anda tidak berwenang menerbitkan Faktur Penjualan.';
+    }
+    if ($doId === null || $doId <= 0) {
+        $errors[] = 'Referensi Surat Jalan (Delivery Order) yang sah wajib dipilih.';
     }
     if (empty($invoiceDate) || empty($dueDate)) {
         $errors[] = 'Tanggal faktur dan jatuh tempo wajib diisi.';
@@ -95,42 +99,86 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } elseif ($dueDate < $invoiceDate) {
         $errors[] = 'Tanggal jatuh tempo tidak boleh lebih awal dari tanggal faktur.';
     }
-    if (empty($itemInputs)) {
-        $errors[] = 'Item faktur tidak boleh kosong.';
-    }
-    if ($doId) {
-        $stmtDupDoInv = $db->prepare("SELECT invoice_number FROM sales_invoices WHERE delivery_order_id = :do_id AND status != 'cancelled' LIMIT 1");
-        $stmtDupDoInv->execute([':do_id' => $doId]);
-        $existingInvNo = $stmtDupDoInv->fetchColumn();
-        if ($existingInvNo) {
-            $errors[] = "Surat Jalan ini sudah memiliki Faktur Penjualan aktif ({$existingInvNo}).";
-        }
-    }
 
-    $subtotal = 0.0;
     $validItems = [];
+    $subtotal = 0.0;
 
-    foreach ($itemInputs as $itemData) {
-        $itemId = (int)($itemData['item_id'] ?? 0);
-        $qty = (float)($itemData['qty'] ?? 0);
-        $price = (float)($itemData['price'] ?? 0);
+    if (empty($errors)) {
+        // Validasi ketat DO dari database (tidak mempercayai customer_id, sales_order_id, harga, atau qty dari POST)
+        $stmtDoChk = $db->prepare("
+            SELECT do_tab.id, do_tab.do_number, do_tab.sales_order_id, do_tab.status AS do_status,
+                   so.customer_id, so.status AS so_status, c.name AS cust_name
+            FROM delivery_orders do_tab
+            JOIN sales_orders so ON do_tab.sales_order_id = so.id
+            JOIN customers c ON so.customer_id = c.id
+            WHERE do_tab.id = :do_id
+            LIMIT 1
+        ");
+        $stmtDoChk->execute([':do_id' => $doId]);
+        $doRow = $stmtDoChk->fetch(PDO::FETCH_ASSOC);
 
-        if ($itemId <= 0 || $qty <= 0) {
-            continue;
+        if (!$doRow) {
+            $errors[] = 'Surat Jalan (DO) tidak ditemukan di database.';
+        } else {
+            if (!in_array($doRow['do_status'], ['shipped', 'delivered'], true)) {
+                $errors[] = "Surat Jalan {$doRow['do_number']} berstatus '{$doRow['do_status']}' dan belum dikirim/diterima.";
+            }
+            if (in_array($doRow['so_status'], ['cancelled', 'draft', 'pending_approval'], true)) {
+                $errors[] = "Sales Order terkait DO {$doRow['do_number']} tidak dalam status aktif yang dapat ditagihkan.";
+            }
+            if ($custId > 0 && $custId !== (int)$doRow['customer_id']) {
+                $errors[] = 'Pelanggan pada form tidak sesuai dengan pelanggan pada Sales Order / Surat Jalan.';
+            }
+            if ($soId > 0 && $soId !== (int)$doRow['sales_order_id']) {
+                $errors[] = 'Sales Order pada form tidak sesuai dengan Surat Jalan.';
+            }
+
+            // Override dengan ID sah dari database
+            $soId = (int)$doRow['sales_order_id'];
+            $custId = (int)$doRow['customer_id'];
+
+            $stmtDupDoInv = $db->prepare("SELECT invoice_number FROM sales_invoices WHERE delivery_order_id = :do_id AND status != 'cancelled' LIMIT 1");
+            $stmtDupDoInv->execute([':do_id' => $doId]);
+            $existingInvNo = $stmtDupDoInv->fetchColumn();
+            if ($existingInvNo) {
+                $errors[] = "Surat Jalan ini sudah memiliki Faktur Penjualan aktif ({$existingInvNo}).";
+            }
+
+            // Ambil detail item resmi dari delivery_order_items + sales_order_items
+            $stmtDbDoItems = $db->prepare("
+                SELECT doi.item_id, doi.qty_shipped, soi.unit_price, i.name AS item_name
+                FROM delivery_order_items doi
+                JOIN sales_order_items soi ON doi.sales_order_item_id = soi.id
+                JOIN items i ON doi.item_id = i.id
+                WHERE doi.delivery_order_id = :do_id
+            ");
+            $stmtDbDoItems->execute([':do_id' => $doId]);
+            $dbDoItems = $stmtDbDoItems->fetchAll(PDO::FETCH_ASSOC);
+
+            if (empty($dbDoItems)) {
+                $errors[] = "Surat Jalan {$doRow['do_number']} tidak memiliki detail barang (0 item) dan tidak dapat difakturkan.";
+            } else {
+                foreach ($dbDoItems as $dIt) {
+                    $qty = (float)$dIt['qty_shipped'];
+                    $price = (float)$dIt['unit_price'];
+                    if ($qty <= 0) {
+                        $errors[] = "Kuantitas kirim untuk {$dIt['item_name']} pada DO tidak valid.";
+                        continue;
+                    }
+                    $lineSubtotal = round($qty * $price, 2);
+                    $subtotal += $lineSubtotal;
+                    $validItems[] = [
+                        'item_id'    => (int)$dIt['item_id'],
+                        'qty'        => $qty,
+                        'unit_price' => $price,
+                        'subtotal'   => $lineSubtotal,
+                    ];
+                }
+            }
         }
-
-        $lineSubtotal = round($qty * $price, 2);
-        $subtotal += $lineSubtotal;
-
-        $validItems[] = [
-            'item_id'    => $itemId,
-            'qty'        => $qty,
-            'unit_price' => $price,
-            'subtotal'   => $lineSubtotal,
-        ];
     }
 
-    if (empty($validItems)) {
+    if (empty($validItems) && empty($errors)) {
         $errors[] = 'Setidaknya satu baris item dengan kuantitas > 0 wajib diisi.';
     }
 

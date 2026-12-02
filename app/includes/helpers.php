@@ -314,6 +314,46 @@ function generateLotNumber($itemType = 'barang_jadi', $date = null, $db = null) 
 }
 
 /**
+ * Cek apakah dua akun pengguna adalah aktor yang sama atau merujuk ke karyawan yang sama
+ * (untuk penegakan Segregation of Duties tanpa bypass Administrator)
+ */
+function isSameActorOrEmployee($actorUserId, $currentUserId, $db = null) {
+    $actorUserId = (int)$actorUserId;
+    $currentUserId = (int)$currentUserId;
+    if ($actorUserId <= 0 || $currentUserId <= 0) {
+        return false;
+    }
+    if ($actorUserId === $currentUserId) {
+        return true;
+    }
+    if (!$db) {
+        $db = getDbConnection();
+    }
+    // Cek kesamaan karyawan pada tabel employees (jika kedua akun terhubung ke identitas karyawan yang sama)
+    $stmt = $db->prepare("
+        SELECT e1.id AS emp1, e2.id AS emp2, u1.email AS email1, u2.email AS email2
+        FROM users u1
+        JOIN users u2 ON u2.id = :uid2
+        LEFT JOIN employees e1 ON e1.user_id = u1.id
+        LEFT JOIN employees e2 ON e2.user_id = u2.id
+        WHERE u1.id = :uid1
+        LIMIT 1
+    ");
+    $stmt->execute([':uid1' => $actorUserId, ':uid2' => $currentUserId]);
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$row) {
+        return false;
+    }
+    if (!empty($row['emp1']) && !empty($row['emp2']) && (int)$row['emp1'] === (int)$row['emp2']) {
+        return true;
+    }
+    if (!empty($row['email1']) && !empty($row['email2']) && strcasecmp(trim($row['email1']), trim($row['email2'])) === 0) {
+        return true;
+    }
+    return false;
+}
+
+/**
  * Calculate simple pagination parameters
  */
 function paginate($totalRows, $currentPage = 1, $perPage = 15) {

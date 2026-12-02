@@ -49,8 +49,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             header("Location: index.php?page=receiving_sales/sales_order_detail&id={$soId}");
             exit;
         }
-        if ((int)$so['created_by'] === (int)$user['id'] && !hasRole(['Administrator', 'admin'])) {
-            setFlash('error', 'Pelanggaran Pemisahan Tugas (SoD): Pembuat Sales Order tidak dapat menyetujui override kredit pesanannya sendiri.');
+        if (isSameActorOrEmployee($so['created_by'], $user['id'], $db)) {
+            setFlash('error', 'Pelanggaran Pemisahan Tugas (SoD): Pembuat Sales Order (atau identitas karyawan yang sama) tidak dapat menyetujui override kredit pesanannya sendiri.');
             header("Location: index.php?page=receiving_sales/sales_order_detail&id={$soId}");
             exit;
         }
@@ -213,6 +213,7 @@ include __DIR__ . '/../../includes/header.php';
     </div>
     <div class="page-actions" style="display: flex; gap: 8px; flex-wrap: wrap;">
         <a href="index.php?page=receiving_sales/sales_orders" class="btn btn-secondary">&laquo; Kembali</a>
+        <a href="index.php?page=receiving_sales/sales_order_detail&id=<?= $soId ?>&print=1" target="_blank" class="btn btn-secondary">Cetak SO</a>
         
         <?php if (in_array($so['status'], ['draft', 'pending_approval'])): ?>
             <a href="index.php?page=receiving_sales/sales_order_create&id=<?= $so['id'] ?>" class="btn btn-warning">
@@ -290,7 +291,7 @@ include __DIR__ . '/../../includes/header.php';
         </div>
         <div class="card-body">
             <p><strong>Alasan Pengajuan oleh <?= e($overrideRecord['requester_name']) ?>:</strong> <?= e($overrideRecord['reason']) ?></p>
-            <?php if (hasRole(['Supervisor/Manajer', 'Supervisor / Manajer', 'Administrator', 'manajer', 'manager', 'admin'])): ?>
+            <?php if (hasRole(['Supervisor/Manajer', 'Supervisor / Manajer', 'Administrator', 'manajer', 'manager', 'admin']) && !isSameActorOrEmployee($so['created_by'], $user['id'], $db)): ?>
                 <form action="index.php?page=receiving_sales/sales_order_detail&id=<?= $soId ?>" method="POST" style="margin-top: 14px;">
                     <?= csrfField() ?>
                     <div class="form-group">
@@ -306,6 +307,10 @@ include __DIR__ . '/../../includes/header.php';
                         </button>
                     </div>
                 </form>
+            <?php elseif (isSameActorOrEmployee($so['created_by'], $user['id'], $db)): ?>
+                <p style="color: #b45309; font-size: 13px; margin-top: 8px;">
+                    <em>Pemisahan Tugas (SoD): Pembuat Sales Order (atau identitas karyawan yang sama) tidak dapat menyetujui override kredit pesanannya sendiri.</em>
+                </p>
             <?php else: ?>
                 <p style="color: var(--text-muted); font-size: 13px; margin-top: 8px;">
                     <em>Menunggu peninjauan dan otorisasi dari Supervisor / Manajer Keuangan.</em>

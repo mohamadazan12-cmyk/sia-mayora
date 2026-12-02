@@ -10,21 +10,26 @@ $breadcrumbCategory = 'Penerimaan';
 $db = getDbConnection();
 $user = currentUser();
 
-// Handle Create Customer Return
+// Handle Create Customer Return (Tahap 1: Pengajuan Retur - Wajib Referensi Faktur Asal)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_create_return'])) {
     requireCsrf();
 
+    if (!hasRole(['Administrator', 'admin', 'penjualan', 'finance', 'manager'])) {
+        setFlash('error', 'Anda tidak memiliki hak akses untuk mengajukan retur penjualan.');
+        header('Location: index.php?page=receiving_sales/returns');
+        exit;
+    }
+
     $custId = (int)($_POST['customer_id'] ?? 0);
-    $invId = !empty($_POST['sales_invoice_id']) ? (int)$_POST['sales_invoice_id'] : null;
+    $invId = (int)($_POST['sales_invoice_id'] ?? 0);
     $returnDate = trim($_POST['return_date'] ?? date('Y-m-d'));
     $reason = trim($_POST['reason'] ?? '');
     $itemId = (int)($_POST['item_id'] ?? 0);
     $qty = (float)($_POST['qty'] ?? 0);
-    $unitPrice = (float)($_POST['unit_price'] ?? 0);
     $conditionNotes = trim($_POST['condition_notes'] ?? '');
 
-    if ($custId <= 0 || $itemId <= 0 || $qty <= 0) {
-        setFlash('error', 'Pelanggan, barang, dan kuantitas retur wajib diisi dengan benar.');
+    if ($custId <= 0 || $invId <= 0 || $itemId <= 0 || $qty <= 0 || $reason === '') {
+        setFlash('error', 'Pelanggan, referensi faktur penjualan asal, barang, kuantitas, dan alasan retur wajib diisi.');
         header('Location: index.php?page=receiving_sales/returns');
         exit;
     }
@@ -51,42 +56,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_create_return'
             throw new Exception('Hanya produk Barang Jadi aktif yang dapat diajukan dalam retur penjualan.');
         }
 
-        // Validasi terhadap faktur referensi jika dipilih
-        if ($invId) {
-            $stmtInv = $db->prepare("SELECT id, customer_id, invoice_number, status FROM sales_invoices WHERE id = :inv_id AND status != 'cancelled'");
-            $stmtInv->execute([':inv_id' => $invId]);
-            $invRow = $stmtInv->fetch();
-            if (!$invRow || (int)$invRow['customer_id'] !== $custId) {
-                throw new Exception('Faktur referensi tidak valid atau bukan milik pelanggan yang dipilih.');
-            }
-
-            $stmtInvItem = $db->prepare("SELECT qty, unit_price FROM sales_invoice_items WHERE sales_invoice_id = :inv_id AND item_id = :iid LIMIT 1");
-            $stmtInvItem->execute([':inv_id' => $invId, ':iid' => $itemId]);
-            $invItemRow = $stmtInvItem->fetch();
-            if (!$invItemRow) {
-                throw new Exception("Produk '{$itemRow['name']}' tidak terdaftar dalam Faktur {$invRow['invoice_number']}.");
-            }
-
-            // Cek akumulasi qty retur yang sudah ada untuk faktur & barang tersebut
-            $stmtPrevRet = $db->prepare("
-                SELECT COALESCE(SUM(cri.qty), 0)
-                FROM customer_return_items cri
-                JOIN customer_returns cr ON cri.customer_return_id = cr.id
-                WHERE cr.sales_invoice_id = :inv_id AND cri.item_id = :iid AND cr.status != 'cancelled'
-            ");
-            $stmtPrevRet->execute([':inv_id' => $invId, ':iid' => $itemId]);
-            $prevReturned = (float)$stmtPrevRet->fetchColumn();
-            $maxReturnable = (float)$invItemRow['qty'] - $prevReturned;
-            if ($qty > $maxReturnable + 0.0001) {
-                throw new Exception("Kuantitas retur ({$qty}) melebihi sisa kuantitas pada Faktur {$invRow['invoice_number']} (maksimal dapat diretur: {$maxReturnable}).");
-            }
-
-            // Gunakan harga satuan resmi dari faktur agar tidak dimanipulasi
-            $unitPrice = (float)$invItemRow['unit_price'];
-        } elseif ($unitPrice <= 0) {
-            $unitPrice = (float)$itemRow['selling_price'];
+        // Validasi ketat terhadap faktur asal (wajib)
+        $stmtInv = $db->prepare("SELECT id, customer_id, invoice_number, status FROM sales_invoices WHERE id = :inv_id AND status != 'cancelled'");
+        $stmtInv->execute([':inv_id' => $invId]);
+        $invRow = $stmtInv->fetch();
+        if (!$invRow || (int)$invRow['customer_id'] !== $custId) {
+            throw new Exception('Faktur penjualan asal tidak valid atau bukan milik pelanggan yang dipilih.');
         }
 
+        $stmtInvItem = $db->prepare("SELECT qty, unit_price FROM sales_invoice_items WHERE sales_invoice_id = :inv_id AND item_id = :iid LIMIT 1");
+        $stmtInvItem->execute([':inv_id' => $invId, ':iid' => $itemId]);
+        $invItemRow = $stmtInvItem->fetch();
+        if (!$invItemRow) {
+            throw new Exception("Produk '{$itemRow['name']}' tidak terdaftar dalam Faktur {$invRow['invoice_number']}.");
+        }
+
+        // Cek akumulasi qty retur yang sudah ada untuk faktur & barang tersebut
+        $stmtPrevRet = $db->prepare("
+            SELECT COALESCE(SUM(cri.qty), 0)
+            FROM customer_return_items cri
+            JOIN customer_returns cr ON cri.customer_return_id = cr.id
+            WHERE cr.sales_invoice_id = :inv_id AND cri.item_id = :iid AND cr.status NOT IN ('cancelled', 'rejected')
+        ");
+        $stmtPrevRet->execute([':inv_id' => $invId, ':iid' => $itemId]);
+        $prevReturned = (float)$stmtPrevRet->fetchColumn();
+        $maxReturnable = (float)$invItemRow['qty'] - $prevReturned;
+        if ($qty > $maxReturnable + 0.0001) {
+            throw new Exception("Kuantitas retur ({$qty}) melebihi sisa kuantitas pada Faktur {$invRow['invoice_number']} (maksimal dapat diretur: {$maxReturnable}).");
+        }
+
+        // Gunakan harga satuan resmi dari faktur agar tidak dimanipulasi
+        $unitPrice = (float)$invItemRow['unit_price'];
         $subtotal = round($qty * $unitPrice, 2);
 
         $returnNumber = generateDocNumber('RET', 'customer_returns', 'return_number');
@@ -95,7 +95,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_create_return'
             INSERT INTO customer_returns 
             (return_number, customer_id, sales_invoice_id, return_date, reason, total_amount, status, created_by, created_at)
             VALUES 
-            (:r_num, :c_id, :inv_id, :r_date, :reason, :total, 'pending_approval', :c_by, NOW())
+            (:r_num, :c_id, :inv_id, :r_date, :reason, :total, 'draft', :c_by, NOW())
         ");
         $stmtIns->execute([
             ':r_num'   => $returnNumber,
@@ -121,14 +121,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_create_return'
             ':notes'    => $conditionNotes,
         ]);
 
-        ApprovalService::submit('customer_return', $returnId, $returnNumber, "Pengajuan Retur {$returnNumber}: {$reason}", $db);
         logAudit($user['id'], 'create_customer_return', 'customer_returns', $returnId, null, [
-            'return_number' => $returnNumber,
-            'total_amount'  => $subtotal,
+            'return_number'    => $returnNumber,
+            'sales_invoice_id' => $invId,
+            'total_amount'     => $subtotal,
+            'status'           => 'draft',
         ]);
 
         $db->commit();
-        setFlash('success', "Pengajuan Retur Penjualan {$returnNumber} berhasil diajukan dan menunggu persetujuan.");
+        setFlash('success', "Pengajuan Retur {$returnNumber} berhasil dibuat dan menunggu pemeriksaan fisik Gudang/QC.");
         header('Location: index.php?page=receiving_sales/returns');
         exit;
     } catch (Exception $e) {
@@ -150,15 +151,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel_return'
         $stmtRet->execute([':id' => $returnId]);
         $ret = $stmtRet->fetch();
 
-        if (!$ret || $ret['status'] !== 'pending_approval') {
-            throw new Exception('Hanya retur berstatus pending approval yang dapat dibatalkan.');
+        if (!$ret || !in_array($ret['status'], ['draft', 'pending_approval'], true)) {
+            throw new Exception('Hanya retur berstatus Draft atau Menunggu Persetujuan yang dapat dibatalkan.');
         }
 
+        if (!hasRole(['Administrator', 'admin', 'manager']) && (int)$ret['created_by'] !== (int)$user['id']) {
+            throw new Exception('Anda tidak berwenang membatalkan pengajuan retur milik pengguna lain.');
+        }
+
+        $oldStatus = $ret['status'];
         $db->prepare("UPDATE customer_returns SET status = 'cancelled', reason = CONCAT_WS(' | Batal: ', reason, :reason), updated_at = NOW(), updated_by = :uid WHERE id = :id")
            ->execute([':reason' => $cancelReason, ':uid' => $user['id'], ':id' => $returnId]);
 
-        ApprovalService::reject('customer_return', $returnId, $ret['return_number'], $user['id'], $cancelReason, $db);
-        logAudit($user['id'], 'cancel_customer_return', 'customer_returns', $returnId, ['status' => 'pending_approval'], ['status' => 'cancelled', 'reason' => $cancelReason]);
+        if ($oldStatus === 'pending_approval') {
+            ApprovalService::reject('customer_return', $returnId, $ret['return_number'], $user['id'], $cancelReason, $db);
+        }
+        logAudit($user['id'], 'cancel_customer_return', 'customer_returns', $returnId, ['status' => $oldStatus], ['status' => 'cancelled', 'reason' => $cancelReason]);
 
         setFlash('warning', "Pengajuan Retur {$ret['return_number']} telah dibatalkan.");
         header('Location: index.php?page=receiving_sales/returns');
@@ -170,26 +178,165 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel_return'
     }
 }
 
-// Handle Approve / Process Return and Generate Credit Note
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_process_return'])) {
+// Handle Tahap 2: Pemeriksaan Fisik Gudang / QC (draft -> pending_approval)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_inspect_return'])) {
     requireCsrf();
 
-    if (!hasRole(['Administrator', 'admin', 'finance', 'manager'])) {
-        setFlash('error', 'Hanya Finance/Akuntansi, Manajer, atau Administrator yang berwenang menyetujui retur dan menerbitkan Nota Kredit.');
+    if (!hasRole(['Administrator', 'admin', 'gudang', 'qc', 'ppic'])) {
+        setFlash('error', 'Hanya Bagian Gudang / QC yang berwenang melakukan pemeriksaan fisik barang retur.');
         header('Location: index.php?page=receiving_sales/returns');
         exit;
     }
 
     $returnId = (int)($_POST['return_id'] ?? 0);
-    $restockWarehouseId = (int)($_POST['warehouse_id'] ?? 0);
-    $doRestock = isset($_POST['do_restock']);
     $itemCondition = trim($_POST['item_condition'] ?? 'layak_jual');
+    $warehouseId = (int)($_POST['warehouse_id'] ?? 0);
+    $inspectNotes = trim($_POST['inspection_notes'] ?? '');
+
+    if (!in_array($itemCondition, ['layak_jual', 'rusak_karantina'], true)) {
+        $itemCondition = 'rusak_karantina';
+    }
+
+    try {
+        $db->beginTransaction();
+
+        $stmtRet = $db->prepare("SELECT * FROM customer_returns WHERE id = :id FOR UPDATE");
+        $stmtRet->execute([':id' => $returnId]);
+        $ret = $stmtRet->fetch();
+
+        if (!$ret || $ret['status'] !== 'draft') {
+            throw new Exception('Retur tidak ditemukan atau tidak berada pada tahap Pemeriksaan Gudang/QC.');
+        }
+
+        // SoD ketat: pengaju retur (atau karyawan yang sama) tidak boleh memeriksa returnya sendiri (tanpa bypass Admin)
+        if (isSameActorOrEmployee($ret['created_by'], $user['id'], $db)) {
+            throw new Exception('Pelanggaran Pemisahan Tugas (SoD): Pengaju retur tidak dapat melakukan pemeriksaan fisik untuk pengajuannya sendiri.');
+        }
+
+        if ($itemCondition === 'layak_jual') {
+            if ($warehouseId <= 0) {
+                throw new Exception('Gudang Barang Jadi tujuan restock wajib dipilih untuk barang layak jual.');
+            }
+            $stmtWh = $db->prepare("SELECT id, name, type, is_active FROM warehouses WHERE id = :id");
+            $stmtWh->execute([':id' => $warehouseId]);
+            $whRow = $stmtWh->fetch();
+            if (!$whRow || (int)$whRow['is_active'] !== 1 || $whRow['type'] !== 'barang_jadi') {
+                throw new Exception('Restock barang retur hanya diperbolehkan ke Gudang Barang Jadi yang aktif.');
+            }
+        } else {
+            $warehouseId = 0;
+        }
+
+        $tag = "[QC:{$itemCondition}|WH:{$warehouseId}|BY:{$user['id']}]";
+        $fullCondNote = trim($tag . ($inspectNotes !== '' ? ' ' . $inspectNotes : ''));
+
+        $db->prepare("UPDATE customer_return_items SET condition_notes = :note WHERE customer_return_id = :rid")
+           ->execute([':note' => $fullCondNote, ':rid' => $returnId]);
+
+        $db->prepare("UPDATE customer_returns SET status = 'pending_approval', updated_at = NOW(), updated_by = :uid WHERE id = :id")
+           ->execute([':uid' => $user['id'], ':id' => $returnId]);
+
+        ApprovalService::submit('customer_return', $returnId, $ret['return_number'], "Hasil Pemeriksaan Gudang/QC ({$itemCondition}) Retur {$ret['return_number']}", $db);
+        logAudit($user['id'], 'inspect_customer_return', 'customer_returns', $returnId, ['status' => 'draft'], [
+            'status'         => 'pending_approval',
+            'item_condition' => $itemCondition,
+            'warehouse_id'   => $warehouseId,
+        ]);
+
+        $db->commit();
+        setFlash('success', "Pemeriksaan fisik Retur {$ret['return_number']} selesai ({$itemCondition}) dan diteruskan untuk persetujuan independen.");
+        header('Location: index.php?page=receiving_sales/returns');
+        exit;
+    } catch (Exception $e) {
+        $db->rollBack();
+        setFlash('error', 'Gagal mencatat pemeriksaan retur: ' . $e->getMessage());
+        header('Location: index.php?page=receiving_sales/returns');
+        exit;
+    }
+}
+
+// Handle Tahap 3: Persetujuan Independen (pending_approval -> approved / rejected)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_approve_return'])) {
+    requireCsrf();
+
+    if (!hasRole(['Administrator', 'admin', 'manager', 'Supervisor/Manajer'])) {
+        setFlash('error', 'Hanya Manajer / Approver Independen yang berwenang menyetujui atau menolak pengajuan retur.');
+        header('Location: index.php?page=receiving_sales/returns');
+        exit;
+    }
+
+    $returnId = (int)($_POST['return_id'] ?? 0);
+    $decision = trim($_POST['decision'] ?? 'approve');
+    $approvalNote = trim($_POST['approval_note'] ?? '');
+
+    try {
+        $db->beginTransaction();
+
+        $stmtRet = $db->prepare("SELECT * FROM customer_returns WHERE id = :id FOR UPDATE");
+        $stmtRet->execute([':id' => $returnId]);
+        $ret = $stmtRet->fetch();
+
+        if (!$ret || $ret['status'] !== 'pending_approval') {
+            throw new Exception('Retur tidak ditemukan atau tidak dalam status Menunggu Persetujuan.');
+        }
+
+        // SoD ketat: Approver independen tidak boleh sama dengan pengaju maupun pemeriksa Gudang/QC (tanpa bypass Admin)
+        if (isSameActorOrEmployee($ret['created_by'], $user['id'], $db)) {
+            throw new Exception('Pelanggaran Pemisahan Tugas (SoD): Pengaju retur tidak dapat menyetujui returnya sendiri.');
+        }
+        if (!empty($ret['updated_by']) && isSameActorOrEmployee($ret['updated_by'], $user['id'], $db)) {
+            throw new Exception('Pelanggaran Pemisahan Tugas (SoD): Pemeriksa Gudang/QC tidak dapat menjadi penyetuju independen pada retur yang sama.');
+        }
+
+        if ($decision === 'reject') {
+            if ($approvalNote === '') {
+                throw new Exception('Alasan penolakan retur wajib diisi.');
+            }
+            $db->prepare("UPDATE customer_returns SET status = 'rejected', reason = CONCAT_WS(' | Ditolak: ', reason, :note), updated_at = NOW(), updated_by = :uid WHERE id = :id")
+               ->execute([':note' => $approvalNote, ':uid' => $user['id'], ':id' => $returnId]);
+
+            ApprovalService::reject('customer_return', $returnId, $ret['return_number'], $user['id'], $approvalNote, $db);
+            logAudit($user['id'], 'reject_customer_return', 'customer_returns', $returnId, ['status' => 'pending_approval'], ['status' => 'rejected', 'note' => $approvalNote]);
+
+            $db->commit();
+            setFlash('warning', "Retur {$ret['return_number']} ditolak.");
+        } else {
+            $db->prepare("UPDATE customer_returns SET status = 'approved', updated_at = NOW(), updated_by = :uid WHERE id = :id")
+               ->execute([':uid' => $user['id'], ':id' => $returnId]);
+
+            ApprovalService::approve('customer_return', $returnId, $ret['return_number'], $user['id'], $approvalNote ?: 'Disetujui oleh Approver Independen.', $db);
+            logAudit($user['id'], 'approve_customer_return', 'customer_returns', $returnId, ['status' => 'pending_approval'], ['status' => 'approved', 'note' => $approvalNote]);
+
+            $db->commit();
+            setFlash('success', "Retur {$ret['return_number']} disetujui dan siap diterbitkan Nota Kredit oleh Finance.");
+        }
+        header('Location: index.php?page=receiving_sales/returns');
+        exit;
+    } catch (Exception $e) {
+        $db->rollBack();
+        setFlash('error', 'Gagal memproses persetujuan retur: ' . $e->getMessage());
+        header('Location: index.php?page=receiving_sales/returns');
+        exit;
+    }
+}
+
+// Handle Tahap 4: Penerbitan Nota Kredit & Restock oleh Finance (approved -> processed)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_issue_cn'])) {
+    requireCsrf();
+
+    if (!hasRole(['Administrator', 'admin', 'finance', 'akuntansi'])) {
+        setFlash('error', 'Hanya Bagian Finance / Akuntansi yang berwenang menerbitkan Nota Kredit.');
+        header('Location: index.php?page=receiving_sales/returns');
+        exit;
+    }
+
+    $returnId = (int)($_POST['return_id'] ?? 0);
 
     try {
         $db->beginTransaction();
 
         $stmtRet = $db->prepare("
-            SELECT cr.*, cri.item_id, cri.qty, cri.unit_price, c.name AS customer_name
+            SELECT cr.*, cri.item_id, cri.qty, cri.unit_price, cri.condition_notes, c.name AS customer_name
             FROM customer_returns cr
             JOIN customer_return_items cri ON cr.id = cri.customer_return_id
             JOIN customers c ON cr.customer_id = c.id
@@ -198,22 +345,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_process_return
         $stmtRet->execute([':id' => $returnId]);
         $ret = $stmtRet->fetch();
 
-        if (!$ret || $ret['status'] !== 'pending_approval') {
-            throw new Exception('Data retur tidak ditemukan atau tidak dalam status pending_approval.');
+        if (!$ret || $ret['status'] !== 'approved') {
+            throw new Exception('Retur tidak ditemukan atau belum disetujui oleh Approver Independen.');
         }
 
-        // Segregation of Duties: pembuat pengajuan retur tidak boleh menyetujui retur sendiri (kecuali Admin)
-        if ((int)$ret['created_by'] === (int)$user['id'] && !hasRole(['Administrator', 'admin'])) {
-            throw new Exception('Pelanggaran Pemisahan Tugas (SoD): Pengaju retur tidak dapat menyetujui dan menerbitkan Nota Kredit untuk pengajuannya sendiri.');
+        // SoD ketat: pengaju retur tidak boleh menerbitkan Nota Kredit sendiri (tanpa bypass Admin)
+        if (isSameActorOrEmployee($ret['created_by'], $user['id'], $db)) {
+            throw new Exception('Pelanggaran Pemisahan Tugas (SoD): Pengaju retur tidak dapat menerbitkan Nota Kredit untuk pengajuannya sendiri.');
         }
 
-        // 1. Restock to finished goods warehouse ONLY if good condition (layak_jual)
-        if ($doRestock && $itemCondition === 'layak_jual' && $restockWarehouseId > 0) {
+        // Parse hasil pemeriksaan Gudang/QC dari condition_notes
+        $itemCondition = 'rusak_karantina';
+        $restockWarehouseId = 0;
+        if (preg_match('/\[QC:(layak_jual|rusak_karantina)\|WH:(\d+)\|BY:\d+\]/', (string)$ret['condition_notes'], $mQc)) {
+            $itemCondition = $mQc[1];
+            $restockWarehouseId = (int)$mQc[2];
+        }
+
+        // 1. Restock to finished goods warehouse ONLY if QC verified layak_jual
+        if ($itemCondition === 'layak_jual' && $restockWarehouseId > 0) {
             $stmtWh = $db->prepare("SELECT name, type, is_active FROM warehouses WHERE id = :id");
             $stmtWh->execute([':id' => $restockWarehouseId]);
             $whRow = $stmtWh->fetch();
             if (!$whRow || (int)$whRow['is_active'] !== 1 || $whRow['type'] !== 'barang_jadi') {
-                throw new Exception('Restock barang retur hanya diperbolehkan masuk ke Gudang Barang Jadi yang aktif.');
+                throw new Exception('Gudang tujuan restock tidak valid atau bukan Gudang Barang Jadi.');
             }
             InventoryService::addStock(
                 $ret['item_id'],
@@ -249,7 +404,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_process_return
         ]);
         $cnId = $db->lastInsertId();
 
-        // 3. If referenced invoice exists, apply credit note to balance
+        // 3. Apply credit note to referenced invoice balance
         if ($ret['sales_invoice_id']) {
             $db->prepare("
                 UPDATE sales_invoices 
@@ -307,16 +462,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_process_return
             $db
         );
 
-        ApprovalService::approve('customer_return', $returnId, $ret['return_number'], $user['id'], 'Retur disetujui dan Nota Kredit diterbitkan.', $db);
-        logAudit($user['id'], 'process_customer_return', 'customer_returns', $returnId, ['status' => 'pending_approval'], ['status' => 'processed', 'cn_number' => $cnNumber]);
+        logAudit($user['id'], 'issue_credit_note', 'customer_returns', $returnId, ['status' => 'approved'], ['status' => 'processed', 'cn_number' => $cnNumber]);
 
         $db->commit();
-        setFlash('success', "Retur {$ret['return_number']} telah diproses! Nota Kredit {$cnNumber} sebesar " . formatRupiah((float)$ret['total_amount']) . " berhasil diterbitkan.");
+        setFlash('success', "Nota Kredit {$cnNumber} sebesar " . formatRupiah((float)$ret['total_amount']) . " berhasil diterbitkan untuk Retur {$ret['return_number']}.");
         header('Location: index.php?page=receiving_sales/returns');
         exit;
     } catch (Exception $e) {
         $db->rollBack();
-        setFlash('error', 'Gagal memproses retur: ' . $e->getMessage());
+        setFlash('error', 'Gagal menerbitkan Nota Kredit: ' . $e->getMessage());
         header('Location: index.php?page=receiving_sales/returns');
         exit;
     }
@@ -340,7 +494,7 @@ $retWhereSql = implode(' AND ', $retWhere);
 
 $stmtReturns = $db->prepare("
     SELECT cr.*, c.name AS customer_name, c.code AS customer_code,
-           inv.invoice_number, i.name AS item_name, i.code AS item_code, cri.qty, cri.unit_price,
+           inv.invoice_number, i.name AS item_name, i.code AS item_code, cri.qty, cri.unit_price, cri.condition_notes,
            u.full_name AS creator_name,
            cn.cn_number, cn.amount AS cn_amount
     FROM customer_returns cr
@@ -379,6 +533,7 @@ include __DIR__ . '/../../includes/header.php';
 </div>
 
 <!-- Create Return Form Collapsible -->
+<?php if (hasRole(['Administrator', 'admin', 'penjualan', 'finance', 'manager'])): ?>
 <div class="card mb-4">
     <details>
         <summary style="cursor:pointer; padding:15px 20px; font-weight:600; font-size:15px; color:#0284c7; background:#f8fafc; border-radius:6px; list-style:none; display:flex; justify-content:space-between; align-items:center;">
@@ -400,9 +555,9 @@ include __DIR__ . '/../../includes/header.php';
                         </select>
                     </div>
                     <div class="form-group">
-                        <label>Referensi Faktur Penjualan (Opsional)</label>
-                        <select name="sales_invoice_id">
-                            <option value="">-- Tidak Terikat Faktur Tertentu --</option>
+                        <label>Referensi Faktur Penjualan Asal *</label>
+                        <select name="sales_invoice_id" required>
+                            <option value="">-- Pilih Faktur Penjualan Asal (Wajib) --</option>
                             <?php foreach ($invoicesList as $inv): ?>
                                 <option value="<?= $inv['id'] ?>"><?= e($inv['invoice_number']) ?> (Saldo: <?= formatRupiah((float)$inv['balance']) ?>)</option>
                             <?php endforeach; ?>
@@ -426,16 +581,16 @@ include __DIR__ . '/../../includes/header.php';
                         <input type="number" step="0.01" min="0.01" name="qty" placeholder="Misal: 1" required>
                     </div>
                     <div class="form-group">
-                        <label>Nilai Harga Satuan (Rp) *</label>
-                        <input type="number" step="0.01" min="0" name="unit_price" id="ret_unit_price" placeholder="Otomatis dari harga faktur / katalog" required>
+                        <label>Nilai Harga Satuan (Mengikuti Faktur Asal)</label>
+                        <input type="number" step="0.01" min="0" name="unit_price" id="ret_unit_price" placeholder="Otomatis mengikuti harga faktur asal" readonly style="background:#f1f5f9;">
                     </div>
                     <div class="form-group" style="grid-column: 1 / -1;">
                         <label>Alasan Pengembalian / Klaim *</label>
                         <input type="text" name="reason" placeholder="Misal: Kemasan penyok/bocor saat pengiriman ekspedisi / mendekati kedaluwarsa" required>
                     </div>
                     <div class="form-group" style="grid-column: 1 / -1;">
-                        <label>Kondisi Fisik Barang &amp; Catatan QC</label>
-                        <input type="text" name="condition_notes" placeholder="Segel masih utuh / kemasan penyok / perlu rekondisi teknis">
+                        <label>Catatan Awal Pengaju</label>
+                        <input type="text" name="condition_notes" placeholder="Catatan awal kondisi saat klaim diajukan pelanggan">
                     </div>
                 </div>
                 <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:15px;">
@@ -447,6 +602,7 @@ include __DIR__ . '/../../includes/header.php';
         </div>
     </details>
 </div>
+<?php endif; ?>
 
 <!-- Filter Bar Retur -->
 <form action="index.php" method="GET" class="filter-bar sia-filter-bar mb-3">
@@ -457,8 +613,11 @@ include __DIR__ . '/../../includes/header.php';
     <div class="filter-group">
         <select name="status" onchange="this.form.submit()">
             <option value="">-- Semua Status Retur --</option>
-            <option value="pending_approval" <?= $retStatus === 'pending_approval' ? 'selected' : '' ?>>Menunggu Persetujuan</option>
+            <option value="draft" <?= $retStatus === 'draft' ? 'selected' : '' ?>>Menunggu Pemeriksaan Gudang/QC</option>
+            <option value="pending_approval" <?= $retStatus === 'pending_approval' ? 'selected' : '' ?>>Menunggu Persetujuan Independen</option>
+            <option value="approved" <?= $retStatus === 'approved' ? 'selected' : '' ?>>Siap Terbit Nota Kredit (Finance)</option>
             <option value="processed" <?= $retStatus === 'processed' ? 'selected' : '' ?>>Selesai &amp; CN Terbit</option>
+            <option value="rejected" <?= $retStatus === 'rejected' ? 'selected' : '' ?>>Ditolak</option>
             <option value="cancelled" <?= $retStatus === 'cancelled' ? 'selected' : '' ?>>Dibatalkan</option>
         </select>
     </div>
@@ -524,21 +683,47 @@ include __DIR__ . '/../../includes/header.php';
                                     <?php endif; ?>
                                 </td>
                                 <td class="text-center">
-                                    <?php if ($ret['status'] === 'pending_approval'): ?>
+                                    <?php if ($ret['status'] === 'draft'): ?>
                                         <div class="btn-group">
-                                            <?php if (hasRole(['Administrator', 'admin', 'finance', 'manager']) && ((int)$ret['created_by'] !== (int)$user['id'] || hasRole(['Administrator', 'admin']))): ?>
-                                                <button type="button" class="btn btn-sm btn-primary" onclick="openModal('modal-process-return-<?= $ret['id'] ?>')">
-                                                    ✓ Proses &amp; CN
+                                            <?php if (hasRole(['Administrator', 'admin', 'gudang', 'qc', 'ppic']) && !isSameActorOrEmployee($ret['created_by'], $user['id'], $db)): ?>
+                                                <button type="button" class="btn btn-sm btn-primary" onclick="openModal('modal-inspect-return-<?= $ret['id'] ?>')">
+                                                    Periksa Fisik (QC)
                                                 </button>
                                             <?php endif; ?>
-                                            <form action="index.php?page=receiving_sales/returns" method="POST" style="display:inline;" data-confirm="Batalkan pengajuan retur <?= e($ret['return_number']) ?>?" data-confirm-title="Konfirmasi Tindakan">
-                                                <?= csrfField() ?>
-                                                <input type="hidden" name="action_cancel_return" value="1">
-                                                <input type="hidden" name="return_id" value="<?= $ret['id'] ?>">
-                                                <button type="submit" class="btn btn-sm btn-danger">
-                                                    ✕ Batalkan
+                                            <?php if (hasRole(['Administrator', 'admin', 'manager']) || (int)$ret['created_by'] === (int)$user['id']): ?>
+                                                <form action="index.php?page=receiving_sales/returns" method="POST" style="display:inline;" data-confirm="Batalkan pengajuan retur <?= e($ret['return_number']) ?>?" data-confirm-title="Konfirmasi Tindakan">
+                                                    <?= csrfField() ?>
+                                                    <input type="hidden" name="action_cancel_return" value="1">
+                                                    <input type="hidden" name="return_id" value="<?= $ret['id'] ?>">
+                                                    <button type="submit" class="btn btn-sm btn-danger">Batalkan</button>
+                                                </form>
+                                            <?php endif; ?>
+                                        </div>
+                                    <?php elseif ($ret['status'] === 'pending_approval'): ?>
+                                        <div class="btn-group">
+                                            <?php if (hasRole(['Administrator', 'admin', 'manager', 'Supervisor/Manajer']) && !isSameActorOrEmployee($ret['created_by'], $user['id'], $db) && (empty($ret['updated_by']) || !isSameActorOrEmployee($ret['updated_by'], $user['id'], $db))): ?>
+                                                <button type="button" class="btn btn-sm btn-primary" onclick="openModal('modal-approve-return-<?= $ret['id'] ?>')">
+                                                    Persetujuan Independen
                                                 </button>
-                                            </form>
+                                            <?php endif; ?>
+                                            <?php if (hasRole(['Administrator', 'admin', 'manager']) || (int)$ret['created_by'] === (int)$user['id']): ?>
+                                                <form action="index.php?page=receiving_sales/returns" method="POST" style="display:inline;" data-confirm="Batalkan pengajuan retur <?= e($ret['return_number']) ?>?" data-confirm-title="Konfirmasi Tindakan">
+                                                    <?= csrfField() ?>
+                                                    <input type="hidden" name="action_cancel_return" value="1">
+                                                    <input type="hidden" name="return_id" value="<?= $ret['id'] ?>">
+                                                    <button type="submit" class="btn btn-sm btn-danger">Batalkan</button>
+                                                </form>
+                                            <?php endif; ?>
+                                        </div>
+                                    <?php elseif ($ret['status'] === 'approved'): ?>
+                                        <div class="btn-group">
+                                            <?php if (hasRole(['Administrator', 'admin', 'finance', 'akuntansi']) && !isSameActorOrEmployee($ret['created_by'], $user['id'], $db)): ?>
+                                                <button type="button" class="btn btn-sm btn-success" onclick="openModal('modal-issue-cn-<?= $ret['id'] ?>')">
+                                                    Terbitkan Nota Kredit
+                                                </button>
+                                            <?php else: ?>
+                                                <span class="text-muted" style="font-size:12px;">Menunggu Finance</span>
+                                            <?php endif; ?>
                                         </div>
                                     <?php else: ?>
                                         <span class="text-muted" style="font-size:12px;">Selesai</span>
@@ -556,53 +741,112 @@ include __DIR__ . '/../../includes/header.php';
 <!-- Modals outside table -->
 <?php if (!empty($returns)): ?>
     <?php foreach ($returns as $ret): ?>
-        <?php if ($ret['status'] === 'pending_approval'): ?>
-            <div id="modal-process-return-<?= $ret['id'] ?>" class="modal-backdrop">
+        <?php if ($ret['status'] === 'draft'): ?>
+            <div id="modal-inspect-return-<?= $ret['id'] ?>" class="modal-backdrop">
                 <div class="modal-dialog modal-sm">
                     <div class="modal-header">
-                        <h3 class="modal-title">✓ Persetujuan &amp; Penerbitan CN</h3>
+                        <h3 class="modal-title">Pemeriksaan Fisik Gudang / QC</h3>
                         <button type="button" class="modal-close" data-modal-close>&times;</button>
                     </div>
                     <form action="index.php?page=receiving_sales/returns" method="POST">
                         <?= csrfField() ?>
-                        <input type="hidden" name="action_process_return" value="1">
+                        <input type="hidden" name="action_inspect_return" value="1">
                         <input type="hidden" name="return_id" value="<?= $ret['id'] ?>">
                         <div class="modal-body">
                             <p style="font-size:13px; margin-bottom:10px;">
-                                Proses retur <strong><?= e($ret['return_number']) ?></strong> untuk pelanggan <strong><?= e($ret['customer_name']) ?></strong>:
+                                Periksa fisik barang retur <strong><?= e($ret['return_number']) ?></strong> (<?= e($ret['item_name']) ?> &bull; <?= formatNumber((float)$ret['qty']) ?> unit):
                             </p>
-                            <div style="background:#f8fafc; padding:10px; border-radius:6px; margin-bottom:12px; font-size:12.5px; border:1px solid #e2e8f0;">
-                                Barang: <strong><?= e($ret['item_name']) ?></strong><br>
-                                Jumlah: <strong><?= formatNumber((float)$ret['qty']) ?> unit</strong><br>
-                                Total Nilai CN: <strong style="color:#dc2626;"><?= formatRupiah((float)$ret['total_amount']) ?></strong>
-                            </div>
                             <div class="form-group" style="margin-bottom:10px;">
                                 <label style="font-size:11px;">Hasil Pemeriksaan Kondisi Barang *</label>
                                 <select name="item_condition" required>
-                                    <option value="layak_jual">Layak Jual (Kemasan Utuh - Restock ke Gudang BJ)</option>
-                                    <option value="rusak_karantina">Rusak / Tidak Layak Jual (Musnahkan / Karantina - Jangan Restock)</option>
+                                    <option value="layak_jual">Layak Jual (Kemasan Utuh - Siap Restock ke Gudang BJ)</option>
+                                    <option value="rusak_karantina">Rusak / Tidak Layak Jual (Karantina / Musnahkan - Jangan Restock)</option>
                                 </select>
                             </div>
-                            <div style="margin-bottom:10px;">
-                                <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; cursor:pointer; font-weight:600;">
-                                    <input type="checkbox" name="do_restock" value="1" checked style="width:16px; height:16px;">
-                                    Kembalikan stok fisik ke Gudang Barang Jadi (jika layak jual)
-                                </label>
-                            </div>
-                            <div class="form-group" style="margin-bottom:0;">
-                                <label style="font-size:11px;">Gudang Tujuan Masuk *</label>
-                                <select name="warehouse_id" required>
+                            <div class="form-group" style="margin-bottom:10px;">
+                                <label style="font-size:11px;">Gudang Barang Jadi Tujuan (jika Layak Jual) *</label>
+                                <select name="warehouse_id">
                                     <?php foreach ($warehouses as $wh): ?>
-                                        <option value="<?= $wh['id'] ?>"><?= e($wh['name']) ?> (<?= e($wh['code']) ?>)</option>
+                                        <option value="<?= $wh['id'] ?>">[<?= e($wh['code']) ?>] <?= e($wh['name']) ?></option>
                                     <?php endforeach; ?>
                                 </select>
+                            </div>
+                            <div class="form-group" style="margin-bottom:0;">
+                                <label style="font-size:11px;">Catatan Pemeriksaan Gudang/QC</label>
+                                <input type="text" name="inspection_notes" placeholder="Segel, tanggal kedaluwarsa, kondisi karton...">
                             </div>
                         </div>
                         <div class="modal-footer">
                             <button type="button" class="btn btn-secondary btn-sm" data-modal-close>Batal</button>
-                            <button type="submit" class="btn btn-success btn-sm">
-                                Setujui &amp; Terbitkan Nota Kredit
-                            </button>
+                            <button type="submit" class="btn btn-primary btn-sm">Simpan Hasil Pemeriksaan &rarr;</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        <?php elseif ($ret['status'] === 'pending_approval'): ?>
+            <div id="modal-approve-return-<?= $ret['id'] ?>" class="modal-backdrop">
+                <div class="modal-dialog modal-sm">
+                    <div class="modal-header">
+                        <h3 class="modal-title">Persetujuan Independen Retur</h3>
+                        <button type="button" class="modal-close" data-modal-close>&times;</button>
+                    </div>
+                    <form action="index.php?page=receiving_sales/returns" method="POST">
+                        <?= csrfField() ?>
+                        <input type="hidden" name="action_approve_return" value="1">
+                        <input type="hidden" name="return_id" value="<?= $ret['id'] ?>">
+                        <div class="modal-body">
+                            <div style="background:#f8fafc; padding:10px; border-radius:6px; margin-bottom:12px; font-size:12.5px; border:1px solid #e2e8f0;">
+                                No. Retur: <strong><?= e($ret['return_number']) ?></strong><br>
+                                Pelanggan: <strong><?= e($ret['customer_name']) ?></strong><br>
+                                Faktur Asal: <strong><?= e($ret['invoice_number'] ?: '-') ?></strong><br>
+                                Nilai Retur: <strong style="color:#dc2626;"><?= formatRupiah((float)$ret['total_amount']) ?></strong><br>
+                                Hasil QC: <strong><?= e($ret['condition_notes'] ?: '-') ?></strong>
+                            </div>
+                            <div class="form-group" style="margin-bottom:10px;">
+                                <label style="font-size:11px;">Keputusan *</label>
+                                <select name="decision" required>
+                                    <option value="approve">Setujui Retur (Teruskan ke Finance untuk Nota Kredit)</option>
+                                    <option value="reject">Tolak Pengajuan Retur</option>
+                                </select>
+                            </div>
+                            <div class="form-group" style="margin-bottom:0;">
+                                <label style="font-size:11px;">Catatan Persetujuan / Alasan Penolakan</label>
+                                <input type="text" name="approval_note" placeholder="Wajib diisi jika menolak">
+                            </div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-secondary btn-sm" data-modal-close>Batal</button>
+                            <button type="submit" class="btn btn-success btn-sm">Simpan Keputusan</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        <?php elseif ($ret['status'] === 'approved'): ?>
+            <div id="modal-issue-cn-<?= $ret['id'] ?>" class="modal-backdrop">
+                <div class="modal-dialog modal-sm">
+                    <div class="modal-header">
+                        <h3 class="modal-title">Penerbitan Nota Kredit (Finance)</h3>
+                        <button type="button" class="modal-close" data-modal-close>&times;</button>
+                    </div>
+                    <form action="index.php?page=receiving_sales/returns" method="POST">
+                        <?= csrfField() ?>
+                        <input type="hidden" name="action_issue_cn" value="1">
+                        <input type="hidden" name="return_id" value="<?= $ret['id'] ?>">
+                        <div class="modal-body">
+                            <p style="font-size:13px; margin-bottom:10px;">
+                                Terbitkan Nota Kredit resmi untuk retur <strong><?= e($ret['return_number']) ?></strong>:
+                            </p>
+                            <div style="background:#f8fafc; padding:10px; border-radius:6px; margin-bottom:12px; font-size:12.5px; border:1px solid #e2e8f0;">
+                                Pelanggan: <strong><?= e($ret['customer_name']) ?></strong><br>
+                                Faktur Asal: <strong><?= e($ret['invoice_number'] ?: '-') ?></strong><br>
+                                Barang: <strong><?= e($ret['item_name']) ?> (<?= formatNumber((float)$ret['qty']) ?> unit)</strong><br>
+                                Nilai CN: <strong style="color:#dc2626;"><?= formatRupiah((float)$ret['total_amount']) ?></strong><br>
+                                Pemeriksaan QC: <strong><?= e($ret['condition_notes'] ?: '-') ?></strong>
+                            </div>
+                        </div>
+                        <div class="modal-footer">
+                            <button type="button" class="btn btn-secondary btn-sm" data-modal-close>Batal</button>
+                            <button type="submit" class="btn btn-success btn-sm">Terbitkan Nota Kredit &amp; Posting Jurnal</button>
                         </div>
                     </form>
                 </div>
