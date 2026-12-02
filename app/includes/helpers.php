@@ -120,13 +120,13 @@ function getStatusBadge($status) {
     $statusMap = [
         // Umum
         'draft'               => ['label' => 'Draf', 'class' => 'badge-secondary'],
-        'pending'             => ['label' => 'Menunggu', 'class' => 'badge-warning'],
+        'pending'             => ['label' => 'Menunggu Persetujuan', 'class' => 'badge-warning'],
         'pending_approval'    => ['label' => 'Menunggu Persetujuan', 'class' => 'badge-warning'],
         'approved'            => ['label' => 'Disetujui', 'class' => 'badge-success'],
         'rejected'            => ['label' => 'Ditolak', 'class' => 'badge-danger'],
         'revision'            => ['label' => 'Revisi', 'class' => 'badge-warning'],
         'completed'           => ['label' => 'Selesai', 'class' => 'badge-success'],
-        'cancelled'           => ['label' => 'Dibatalkan', 'class' => 'badge-danger'],
+        'cancelled'           => ['label' => 'Dibatalkan', 'class' => 'badge-secondary'],
         'active'              => ['label' => 'Aktif', 'class' => 'badge-success'],
         'inactive'            => ['label' => 'Nonaktif', 'class' => 'badge-secondary'],
 

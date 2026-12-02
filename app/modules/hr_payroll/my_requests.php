@@ -36,12 +36,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel_my_requ
         if ($row['status'] !== 'pending') {
             throw new Exception('Hanya pengajuan berstatus Pending yang dapat dibatalkan.');
         }
-        $db->prepare("UPDATE leave_overtime_requests SET status = 'rejected', decided_by = :uid, decided_at = NOW(), decision_notes = 'Dibatalkan oleh karyawan pemohon', updated_at = NOW(), updated_by = :uid2 WHERE id = :id AND employee_id = :eid")
+        $db->prepare("UPDATE leave_overtime_requests SET status = 'cancelled', decided_by = :uid, decided_at = NOW(), decision_notes = 'Dibatalkan oleh karyawan pemohon', updated_at = NOW(), updated_by = :uid2 WHERE id = :id AND employee_id = :eid")
            ->execute([':uid' => $user['id'], ':uid2' => $user['id'], ':id' => $reqId, ':eid' => $myEmpId]);
         if (class_exists('NotificationService')) {
             NotificationService::resolveNotification('leave_overtime', $reqId);
         }
-        logAudit($user['id'], 'cancel_my_leave_overtime_request', 'leave_overtime_requests', $reqId, ['status' => 'pending'], ['status' => 'rejected', 'reason' => 'cancelled_by_employee']);
+        logAudit($user['id'], 'cancel_my_leave_overtime_request', 'leave_overtime_requests', $reqId, ['status' => 'pending'], ['status' => 'cancelled', 'reason' => 'cancelled_by_employee']);
         setFlash('success', "Pengajuan {$row['request_number']} berhasil dibatalkan.");
     } catch (Exception $e) {
         setFlash('error', 'Gagal membatalkan pengajuan: ' . $e->getMessage());
