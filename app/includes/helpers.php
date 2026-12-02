@@ -298,9 +298,43 @@ function parseDecimal($value, $default = 0.0) {
     if ($value === null || $value === '') {
         return $default;
     }
-    // Remove thousand separators and replace comma with dot
-    $clean = str_replace('.', '', (string)$value);
-    $clean = str_replace(',', '.', $clean);
+    if (is_int($value) || is_float($value)) {
+        return (float)$value;
+    }
+    $str = trim((string)$value);
+    $str = preg_replace('/[^\d.,\-]/', '', $str);
+    if ($str === '' || $str === '-') {
+        return $default;
+    }
+    $hasDot = strpos($str, '.') !== false;
+    $hasComma = strpos($str, ',') !== false;
+
+    if ($hasDot && $hasComma) {
+        // Format campuran (misal 1.500.000,50 -> 1500000.50)
+        $lastDot = strrpos($str, '.');
+        $lastComma = strrpos($str, ',');
+        if ($lastComma > $lastDot) {
+            $clean = str_replace('.', '', $str);
+            $clean = str_replace(',', '.', $clean);
+        } else {
+            $clean = str_replace(',', '', $str);
+        }
+    } elseif ($hasDot) {
+        // Format ribuan Indonesia murni (misal 1.500.000 atau 500.000) vs desimal (1500.50 / 0.25)
+        if (preg_match('/^-?\d{1,3}(\.\d{3})+$/', $str)) {
+            $clean = str_replace('.', '', $str);
+        } else {
+            $clean = $str;
+        }
+    } elseif ($hasComma) {
+        if (preg_match('/^-?\d{1,3}(,\d{3})+$/', $str)) {
+            $clean = str_replace(',', '', $str);
+        } else {
+            $clean = str_replace(',', '.', $str);
+        }
+    } else {
+        $clean = $str;
+    }
     return is_numeric($clean) ? (float)$clean : $default;
 }
 

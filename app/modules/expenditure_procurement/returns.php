@@ -296,7 +296,7 @@ include __DIR__ . '/../../includes/header.php';
                 </div>
                 <div>
                     <label style="display: block; font-size: 12px; font-weight: 600; color: #475569; margin-bottom: 4px;">Nominal Pemotongan (Rp) *</label>
-                    <input type="number" name="amount" min="1" step="1000" required placeholder="Contoh: 1500000" style="width: 100%; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px;">
+                    <input type="number" name="amount" min="1" step="any" required placeholder="Contoh: 1500000" style="width: 100%; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px;">
                 </div>
             </div>
 

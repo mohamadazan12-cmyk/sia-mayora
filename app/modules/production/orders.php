@@ -18,8 +18,10 @@ $where = ['1=1'];
 $params = [];
 
 if ($search !== '') {
-    $where[] = '(pdo.po_number LIKE :q OR i.name LIKE :q OR i.code LIKE :q)';
-    $params[':q'] = "%{$search}%";
+    $where[] = '(pdo.po_number LIKE :q1 OR i.name LIKE :q2 OR i.code LIKE :q3)';
+    $params[':q1'] = "%{$search}%";
+    $params[':q2'] = "%{$search}%";
+    $params[':q3'] = "%{$search}%";
 }
 
 if ($status !== '') {
@@ -71,7 +73,7 @@ include __DIR__ . '/../../includes/header.php';
 <div class="page-header">
     <div>
         <h1 class="page-title">Perintah Kerja Produksi (Production Order / SPK)</h1>
-        <div class="page-subtitle">Siklus Produksi &bull; Perencanaan PPIC, Pemakaian Bahan, Eksekusi Mesin, dan Kontrol Mutu</div>
+        <div class="page-subtitle">Siklus Produksi &bull; Eksekusi Production Manager, Pemakaian Bahan, Kesiapan Mesin, dan Kontrol Mutu</div>
     </div>
     <div class="page-actions">
         <a href="index.php?page=production/order_create" class="btn btn-primary">
@@ -94,6 +96,7 @@ include __DIR__ . '/../../includes/header.php';
             <option value="waiting_material" <?= $status === 'waiting_material' ? 'selected' : '' ?>>Menunggu Pengeluaran Bahan</option>
             <option value="in_progress" <?= $status === 'in_progress' ? 'selected' : '' ?>>Sedang Berjalan</option>
             <option value="waiting_qc" <?= $status === 'waiting_qc' ? 'selected' : '' ?>>Menunggu QC</option>
+            <option value="rework" <?= $status === 'rework' ? 'selected' : '' ?>>Perlu Rework</option>
             <option value="completed" <?= $status === 'completed' ? 'selected' : '' ?>>Selesai</option>
             <option value="cancelled" <?= $status === 'cancelled' ? 'selected' : '' ?>>Dibatalkan</option>
         </select>

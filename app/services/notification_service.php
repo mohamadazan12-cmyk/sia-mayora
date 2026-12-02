@@ -30,6 +30,8 @@ class NotificationService {
             'produksi'                    => 'ppic',
             'petugas produksi / ppic'     => 'ppic',
             'ppic & produksi'             => 'ppic',
+            'production manager'          => 'ppic',
+            'manajer produksi'            => 'ppic',
             'penjualan'                   => 'penjualan',
             'sales'                       => 'penjualan',
             'petugas penjualan / piutang' => 'penjualan',
@@ -72,7 +74,7 @@ class NotificationService {
         if ($norm === 'purchasing') {
             $aliases = ['purchasing', 'pembelian', 'Petugas Pembelian'];
         } elseif ($norm === 'ppic') {
-            $aliases = ['ppic', 'produksi', 'Petugas Produksi / PPIC'];
+            $aliases = ['ppic', 'produksi', 'Petugas Produksi / PPIC', 'Production Manager'];
         } elseif ($norm === 'penjualan') {
             $aliases = ['penjualan', 'sales', 'Petugas Penjualan / Piutang'];
         } elseif ($norm === 'manager') {
@@ -528,7 +530,7 @@ class NotificationService {
                     'message'   => "Permohonan pembelian {$pr['pr_number']} menunggu persetujuan Manajer.",
                     'type'      => 'warning',
                     'category'  => 'procurement',
-                    'link'      => 'index.php?page=procurement/requisitions',
+                    'link'      => 'index.php?page=expenditure_procurement/pr_detail&id=' . (int)$pr['id'],
                     'ref_type'  => 'purchase_requisition',
                     'ref_id'    => (int)$pr['id'],
                 ]);
@@ -621,7 +623,7 @@ class NotificationService {
                     'message'   => "SO {$so['so_number']} ({$so['customer_name']}) berstatus {$statusLabel}.",
                     'type'      => $notifType,
                     'category'  => 'sales',
-                    'link'      => 'index.php?page=sales/orders',
+                    'link'      => 'index.php?page=receiving_sales/sales_order_detail&id=' . (int)$so['id'],
                     'ref_type'  => 'sales_order',
                     'ref_id'    => (int)$so['id'],
                 ]);

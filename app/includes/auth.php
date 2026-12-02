@@ -153,6 +153,8 @@ function hasRole($roles) {
         'ppic'                    => 'ppic',
         'petugas produksi'        => 'ppic',
         'petugas produksi / ppic' => 'ppic',
+        'production manager'      => 'ppic',
+        'manajer produksi'        => 'ppic',
         'manajer'                 => 'manager',
         'manager'                 => 'manager',
         'supervisor/manajer'      => 'manager',
@@ -395,7 +397,7 @@ function enforcePageAccess($page) {
             if ($module === 'production') return true;
             if ($module === 'master_data' && in_array($subpage, ['boms', 'items', 'units', ''])) return true;
             if ($module === 'inventory' && in_array($subpage, ['stock', 'batches', 'traceability', ''])) return true;
-            denyAccess($page, 'Petugas Produksi & PPIC hanya berwenang mengakses modul Produksi, Formula BOM, Saldo Stok, dan Batch Traceability.');
+            denyAccess($page, 'Production Manager hanya berwenang mengakses modul Eksekusi Produksi, Data Barang, Saldo Stok, dan Batch Traceability.');
             break;
 
         case 'penjualan':

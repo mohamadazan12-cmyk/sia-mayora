@@ -67,6 +67,7 @@ $countStmt = $db->prepare("
     FROM goods_receipts gr
     JOIN suppliers s ON gr.supplier_id = s.id
     JOIN purchase_orders po ON gr.purchase_order_id = po.id
+    JOIN warehouses w ON gr.warehouse_id = w.id
     WHERE {$whereSql}
 ");
 $countStmt->execute($params);

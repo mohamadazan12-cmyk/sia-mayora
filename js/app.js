@@ -469,4 +469,51 @@
             return msg;
         }
     });
+
+    // 7. Debounced Smart Search (auto-submit GET filter forms without losing cursor)
+    document.addEventListener('DOMContentLoaded', function () {
+        document.querySelectorAll('input[data-debounce-search], input.sia-smart-search').forEach(function (inp) {
+            var timer = null;
+            inp.addEventListener('input', function () {
+                var form = inp.closest('form');
+                if (!form || (form.method && form.method.toUpperCase() !== 'GET')) return;
+                if (timer) clearTimeout(timer);
+                timer = setTimeout(function () {
+                    form.submit();
+                }, 450);
+            });
+        });
+
+        // 8. Ensure every required field has a visible red asterisk (*) on its label
+        document.querySelectorAll('input[required], select[required], textarea[required]').forEach(function (ctrl) {
+            if (ctrl.type === 'hidden') return;
+            var label = null;
+            if (ctrl.id) {
+                label = document.querySelector('label[for="' + ctrl.id + '"]');
+            }
+            if (!label) {
+                var grp = ctrl.closest('.form-group, .mb-3, .col, td, div');
+                if (grp) {
+                    label = grp.querySelector('label');
+                }
+            }
+            if (!label) return;
+            if (label.querySelector('.req-star, .text-danger')) return;
+            var txt = label.textContent || '';
+            if (/\*\s*$/.test(txt)) {
+                label.innerHTML = label.innerHTML.replace(/\*\s*$/, '<span class="req-star" style="color:#dc2626;font-weight:700;">*</span>');
+            } else {
+                var afterContent = '';
+                try { afterContent = window.getComputedStyle(label, '::after').content || ''; } catch (err) {}
+                if (afterContent.indexOf('*') === -1) {
+                    var star = document.createElement('span');
+                    star.className = 'req-star';
+                    star.style.color = '#dc2626';
+                    star.style.fontWeight = '700';
+                    star.textContent = ' *';
+                    label.appendChild(star);
+                }
+            }
+        });
+    });
 })();

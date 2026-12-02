@@ -28,12 +28,96 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['verify_financ
     }
 
     try {
-        ApprovalService::approve('production_hpp', $targetId, "HPP-PDO-{$targetId}", $user['id'], $notes, $db);
-        logAudit($user['id'], 'verify_hpp', 'production_orders', $targetId, null, 'Verifikasi biaya produksi & HPP oleh Finance Manager');
-        setFlash('success', 'Laporan Biaya & HPP Produksi berhasil diverifikasi dan disahkan oleh Finance Manager.');
+        $db->beginTransaction();
+
+        // Ambil detail SPK & hitung biaya aktual
+        $stmtOrd = $db->prepare("
+            SELECT pdo.*, i.name AS product_name, i.cost_price, u.name AS unit_name
+            FROM production_orders pdo
+            JOIN items i ON pdo.product_item_id = i.id
+            LEFT JOIN units u ON i.unit_id = u.id
+            WHERE pdo.id = :id
+        ");
+        $stmtOrd->execute([':id' => $targetId]);
+        $ordRow = $stmtOrd->fetch(PDO::FETCH_ASSOC);
+        if (!$ordRow) {
+            throw new Exception('Data Perintah Produksi (SPK) tidak ditemukan.');
+        }
+
+        // Cek apakah sudah pernah diverifikasi atau jurnal HPP sudah pernah diposting (cegah jurnal ganda)
+        $stmtDupApp = $db->prepare("SELECT COUNT(*) FROM approvals WHERE entity_type = 'production_hpp' AND entity_id = :id AND decision = 'approved'");
+        $stmtDupApp->execute([':id' => $targetId]);
+        $alreadyApproved = (int)$stmtDupApp->fetchColumn() > 0;
+
+        $stmtDupJ = $db->prepare("
+            SELECT COUNT(*) FROM journal_entries
+            WHERE (ref_type IN ('production_hpp', 'production_order') AND ref_id = :id1)
+               OR (ref_type = 'production_qc_release' AND ref_id IN (SELECT id FROM production_outputs WHERE production_order_id = :id2))
+        ");
+        $stmtDupJ->execute([':id1' => $targetId, ':id2' => $targetId]);
+        $alreadyJournaled = (int)$stmtDupJ->fetchColumn() > 0;
+
+        if (!$alreadyApproved) {
+            ApprovalService::approve('production_hpp', $targetId, "HPP-PDO-{$targetId}", $user['id'], $notes, $db);
+        }
+
+        $journalMsg = '';
+        if (!$alreadyJournaled) {
+            $qtyBasis = (float)$ordRow['actual_qty'] > 0 ? (float)$ordRow['actual_qty'] : (float)$ordRow['target_qty'];
+            $stmtMatIss = $db->prepare("
+                SELECT COALESCE(SUM(mii.qty * COALESCE(i.cost_price, 0)), 0)
+                FROM material_issue_items mii
+                JOIN material_issues mi ON mii.material_issue_id = mi.id
+                JOIN items i ON mii.item_id = i.id
+                WHERE mi.production_order_id = :id AND mi.status != 'cancelled'
+            ");
+            $stmtMatIss->execute([':id' => $targetId]);
+            $actualBbl = (float)$stmtMatIss->fetchColumn();
+
+            $stmtPc = $db->prepare("SELECT cost_type, COALESCE(SUM(amount), 0) AS total_amt FROM production_costs WHERE production_order_id = :id GROUP BY cost_type");
+            $stmtPc->execute([':id' => $targetId]);
+            $pcMap = ['material' => 0.0, 'labor' => 0.0, 'overhead' => 0.0];
+            foreach ($stmtPc->fetchAll(PDO::FETCH_ASSOC) as $pcRow) {
+                $pcMap[$pcRow['cost_type']] = (float)$pcRow['total_amt'];
+            }
+            $finalBbl  = max($actualBbl, $pcMap['material']);
+            $finalBtkl = $pcMap['labor'];
+            $finalBop  = $pcMap['overhead'];
+            if ($finalBbl <= 0 && $finalBtkl <= 0 && $finalBop <= 0 && (float)$ordRow['cost_price'] > 0) {
+                $finalBbl = round($qtyBasis * (float)$ordRow['cost_price'], 2);
+            }
+            $finalTotalCost = round($finalBbl + $finalBtkl + $finalBop, 2);
+
+            if ($finalTotalCost > 0) {
+                $accFinished = JournalService::requireAccountIdByCode('1340', $db);
+                $accWip      = JournalService::requireAccountIdByCode(['1330', '5200', '5100'], $db);
+                JournalService::createEntry(
+                    date('Y-m-d'),
+                    'production_hpp',
+                    $targetId,
+                    $ordRow['po_number'],
+                    "Finalisasi Jurnal HPP Produksi {$ordRow['po_number']} - {$ordRow['product_name']} ({$qtyBasis} {$ordRow['unit_name']})",
+                    [
+                        ['account_id' => $accFinished, 'description' => "Persediaan Barang Jadi {$ordRow['product_name']}", 'debit' => $finalTotalCost, 'credit' => 0],
+                        ['account_id' => $accWip,      'description' => "Penyelesaian WIP SPK {$ordRow['po_number']}", 'debit' => 0, 'credit' => $finalTotalCost],
+                    ],
+                    $user['id'],
+                    true,
+                    $db
+                );
+                $journalMsg = ' dan Jurnal HPP seimbang telah difinalisasi ke Buku Besar';
+            }
+        } else {
+            $journalMsg = ' (Jurnal HPP sudah tercatat sebelumnya — duplikasi dicegah)';
+        }
+
+        logAudit($user['id'], 'verify_hpp', 'production_orders', $targetId, null, 'Verifikasi biaya produksi & finalisasi HPP oleh Finance/Manager');
+        $db->commit();
+        setFlash('success', "Laporan Biaya & HPP Produksi berhasil diverifikasi oleh Finance/Manager{$journalMsg}.");
         header('Location: index.php?page=production/hpp_summary&id=' . $targetId);
         exit;
     } catch (Exception $e) {
+        if ($db->inTransaction()) $db->rollBack();
         setFlash('error', $e->getMessage());
         header('Location: index.php?page=production/hpp_summary&id=' . $targetId);
         exit;
@@ -45,7 +129,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['verify_financ
 // ==============================================
 $allCompletedOrders = $db->query("
     SELECT pdo.*, i.name AS product_name, i.code AS product_code, i.cost_price, u.name AS unit_name,
-           (SELECT COUNT(*) FROM approvals a WHERE a.entity_type = 'production_hpp' AND a.entity_id = pdo.id AND a.decision = 'approved') AS is_verified
+           (SELECT COUNT(*) FROM approvals a WHERE a.entity_type = 'production_hpp' AND a.entity_id = pdo.id AND a.decision = 'approved') AS is_verified,
+           (SELECT COALESCE(SUM(mii.qty * COALESCE(i2.cost_price, 0)), 0)
+            FROM material_issue_items mii
+            JOIN material_issues mi ON mii.material_issue_id = mi.id
+            JOIN items i2 ON mii.item_id = i2.id
+            WHERE mi.production_order_id = pdo.id AND mi.status != 'cancelled') AS actual_bbl_issued,
+           (SELECT COALESCE(SUM(pc.amount), 0) FROM production_costs pc WHERE pc.production_order_id = pdo.id AND pc.cost_type = 'material') AS actual_bbl_cost,
+           (SELECT COALESCE(SUM(pc.amount), 0) FROM production_costs pc WHERE pc.production_order_id = pdo.id AND pc.cost_type = 'labor') AS actual_btkl_cost,
+           (SELECT COALESCE(SUM(pc.amount), 0) FROM production_costs pc WHERE pc.production_order_id = pdo.id AND pc.cost_type = 'overhead') AS actual_bop_cost
     FROM production_orders pdo
     JOIN items i ON pdo.product_item_id = i.id
     LEFT JOIN units u ON i.unit_id = u.id
@@ -61,14 +153,20 @@ $totalBOPAll = 0.0;
 
 foreach ($allCompletedOrders as &$ord) {
     $qty = (float)$ord['actual_qty'] > 0 ? (float)$ord['actual_qty'] : (float)$ord['target_qty'];
-    $unitStd = (float)($ord['cost_price'] > 0 ? $ord['cost_price'] : 34850);
-    
-    // Hitung komponen proporsional Mayora (BBL 64.2%, BTKL 21.4%, BOP 14.4%)
-    $orderTotalCost = $qty * $unitStd;
-    $ord['cost_bbl']  = $orderTotalCost * 0.642;
-    $ord['cost_btkl'] = $orderTotalCost * 0.214;
-    $ord['cost_bop']  = $orderTotalCost * 0.144;
-    $ord['cost_total'] = $orderTotalCost;
+    $bbl  = max((float)$ord['actual_bbl_issued'], (float)$ord['actual_bbl_cost']);
+    $btkl = (float)$ord['actual_btkl_cost'];
+    $bop  = (float)$ord['actual_bop_cost'];
+
+    // Jika data historis belum memiliki catatan biaya aktual di material_issues/production_costs, hitung dari cost_price item
+    if ($bbl <= 0 && $btkl <= 0 && $bop <= 0 && (float)$ord['cost_price'] > 0) {
+        $bbl = $qty * (float)$ord['cost_price'];
+    }
+
+    $orderTotalCost = $bbl + $btkl + $bop;
+    $ord['cost_bbl']      = $bbl;
+    $ord['cost_btkl']     = $btkl;
+    $ord['cost_bop']      = $bop;
+    $ord['cost_total']    = $orderTotalCost;
     $ord['cost_per_unit'] = $qty > 0 ? ($orderTotalCost / $qty) : 0;
 
     $totalAccumulatedHpp += $orderTotalCost;
@@ -79,10 +177,10 @@ foreach ($allCompletedOrders as &$ord) {
 }
 unset($ord);
 
-$avgHppPerUnit = $totalProducedUnits > 0 ? ($totalAccumulatedHpp / $totalProducedUnits) : 34850;
-$pctBBL  = $totalAccumulatedHpp > 0 ? round(($totalBBLAll / $totalAccumulatedHpp) * 100, 1) : 64.2;
-$pctBTKL = $totalAccumulatedHpp > 0 ? round(($totalBTKLAll / $totalAccumulatedHpp) * 100, 1) : 21.4;
-$pctBOP  = $totalAccumulatedHpp > 0 ? round(($totalBOPAll / $totalAccumulatedHpp) * 100, 1) : 14.4;
+$avgHppPerUnit = $totalProducedUnits > 0 ? ($totalAccumulatedHpp / $totalProducedUnits) : 0;
+$pctBBL  = $totalAccumulatedHpp > 0 ? round(($totalBBLAll / $totalAccumulatedHpp) * 100, 1) : 0;
+$pctBTKL = $totalAccumulatedHpp > 0 ? round(($totalBTKLAll / $totalAccumulatedHpp) * 100, 1) : 0;
+$pctBOP  = $totalAccumulatedHpp > 0 ? round(($totalBOPAll / $totalAccumulatedHpp) * 100, 1) : 0;
 
 // ==============================================
 // 2. DATA KHUSUS MODE DETAIL PER PO
@@ -134,10 +232,31 @@ if ($isDetailMode) {
         // Riwayat approval
         $approvalHist = ApprovalService::getHistory('production_hpp', $selectedPdoId);
 
-        // Biaya aktual
+        // Biaya aktual dari material_issues dan production_costs
         $qtyBasis = (float)$activePdo['actual_qty'] > 0 ? (float)$activePdo['actual_qty'] : (float)$activePdo['target_qty'];
-        $unitBasis = (float)($activePdo['cost_price'] > 0 ? $activePdo['cost_price'] : 34850);
-        $detailTotalCost = $qtyBasis * $unitBasis;
+        $stmtMatIss = $db->prepare("
+            SELECT COALESCE(SUM(mii.qty * COALESCE(i.cost_price, 0)), 0)
+            FROM material_issue_items mii
+            JOIN material_issues mi ON mii.material_issue_id = mi.id
+            JOIN items i ON mii.item_id = i.id
+            WHERE mi.production_order_id = :id AND mi.status != 'cancelled'
+        ");
+        $stmtMatIss->execute([':id' => $selectedPdoId]);
+        $actualBbl = (float)$stmtMatIss->fetchColumn();
+
+        $stmtPc = $db->prepare("SELECT cost_type, COALESCE(SUM(amount), 0) AS total_amt FROM production_costs WHERE production_order_id = :id GROUP BY cost_type");
+        $stmtPc->execute([':id' => $selectedPdoId]);
+        $pcMap = ['material' => 0.0, 'labor' => 0.0, 'overhead' => 0.0];
+        foreach ($stmtPc->fetchAll(PDO::FETCH_ASSOC) as $pcRow) {
+            $pcMap[$pcRow['cost_type']] = (float)$pcRow['total_amt'];
+        }
+        $detailBbl  = max($actualBbl, $pcMap['material']);
+        $detailBtkl = $pcMap['labor'];
+        $detailBop  = $pcMap['overhead'];
+        if ($detailBbl <= 0 && $detailBtkl <= 0 && $detailBop <= 0 && (float)$activePdo['cost_price'] > 0) {
+            $detailBbl = $qtyBasis * (float)$activePdo['cost_price'];
+        }
+        $detailTotalCost   = $detailBbl + $detailBtkl + $detailBop;
         $detailCostPerUnit = $qtyBasis > 0 ? ($detailTotalCost / $qtyBasis) : 0;
     }
 }
@@ -522,7 +641,7 @@ include __DIR__ . '/../../includes/header.php';
                 <thead>
                     <tr style="background: #f8fafc;">
                         <th style="padding: 10px 14px;">Bahan Baku</th>
-                        <th class="text-right" style="padding: 10px 14px;">Standar BOM</th>
+                        <th class="text-right" style="padding: 10px 14px;">Rencana SPK</th>
                         <th class="text-right" style="padding: 10px 14px;">Aktual Terpakai</th>
                         <th class="text-right" style="padding: 10px 14px;">Harga Satuan</th>
                         <th class="text-right" style="padding: 10px 14px;">Total Biaya (Rp)</th>

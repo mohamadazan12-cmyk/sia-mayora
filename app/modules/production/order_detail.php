@@ -272,61 +272,83 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     ':id'    => $pdoId,
                 ]);
 
-                // Dynamic HPP Calculation per product item / BOM
-                $unitStdCost = (float)($pdo['cost_price'] > 0 ? $pdo['cost_price'] : ($pdo['target_cost'] > 0 ? $pdo['target_cost'] : 50000));
+                // Hitung HPP Aktual dari Pemakaian Bahan (material_issues) + Biaya Tenaga Kerja & BOP (production_costs)
+                $stmtMatActual = $db->prepare("
+                    SELECT COALESCE(SUM(mii.qty * COALESCE(i.cost_price, 0)), 0)
+                    FROM material_issue_items mii
+                    JOIN material_issues mi ON mii.material_issue_id = mi.id
+                    JOIN items i ON mii.item_id = i.id
+                    WHERE mi.production_order_id = :id AND mi.status != 'cancelled'
+                ");
+                $stmtMatActual->execute([':id' => $pdoId]);
+                $matCostTotal = (float)$stmtMatActual->fetchColumn();
 
-                // Komponen biaya manufaktur standar Mayora: BBL 65%, BTKL 20%, BOP 15%
-                $matCostTotal   = round($qtyGood * ($unitStdCost * 0.65), 2);
-                $laborCostTotal = round($qtyGood * ($unitStdCost * 0.20), 2);
-                $bopCostTotal   = round($qtyGood * ($unitStdCost * 0.15), 2);
+                $stmtLabActual = $db->prepare("SELECT COALESCE(SUM(amount), 0) FROM production_costs WHERE production_order_id = :id AND cost_type = 'labor'");
+                $stmtLabActual->execute([':id' => $pdoId]);
+                $laborCostTotal = (float)$stmtLabActual->fetchColumn();
+
+                $stmtBopActual = $db->prepare("SELECT COALESCE(SUM(amount), 0) FROM production_costs WHERE production_order_id = :id AND cost_type = 'overhead'");
+                $stmtBopActual->execute([':id' => $pdoId]);
+                $bopCostTotal = (float)$stmtBopActual->fetchColumn();
+
+                if ($matCostTotal <= 0 && (float)$pdo['cost_price'] > 0) {
+                    $matCostTotal = round($qtyGood * (float)$pdo['cost_price'], 2);
+                }
                 $totalProdValue = $matCostTotal + $laborCostTotal + $bopCostTotal;
 
-                $db->prepare("
-                    INSERT INTO production_costs (production_order_id, cost_type, description, amount, created_by, created_at)
-                    VALUES 
-                    (:pdo_id, 'material', 'Biaya Bahan Baku Terpakai', :mat_cost, :uid, NOW()),
-                    (:pdo_id, 'labor', 'Alokasi Upah Tenaga Kerja Produksi', :lab_cost, :uid, NOW()),
-                    (:pdo_id, 'overhead', 'Alokasi Beban Listrik & Mesin (BOP)', :bop_cost, :uid, NOW())
-                ")->execute([
-                    ':pdo_id'   => $pdoId,
-                    ':mat_cost' => $matCostTotal,
-                    ':lab_cost' => $laborCostTotal,
-                    ':bop_cost' => $bopCostTotal,
-                    ':uid'      => $user['id'],
-                ]);
+                // Catat biaya material ke production_costs jika belum tercatat
+                $cntMatCostRow = (int)$db->query("SELECT COUNT(*) FROM production_costs WHERE production_order_id = {$pdoId} AND cost_type = 'material'")->fetchColumn();
+                if ($cntMatCostRow === 0 && $matCostTotal > 0) {
+                    $db->prepare("
+                        INSERT INTO production_costs (production_order_id, cost_type, description, amount, created_by, created_at)
+                        VALUES (:pdo_id, 'material', 'Biaya Bahan Baku Aktual Terpakai', :mat_cost, :uid, NOW())
+                    ")->execute([
+                        ':pdo_id'   => $pdoId,
+                        ':mat_cost' => $matCostTotal,
+                        ':uid'      => $user['id'],
+                    ]);
+                }
 
-                // Accounting Journal for Finished Goods Production (PRD 13)
-                // Debit: Persediaan Barang Jadi (Akun 1340)
-                // Credit: Biaya Bahan Baku Terpakai (Akun 5200)
-                $accBarangJadi = JournalService::requireAccountIdByCode('1340', $db);
-                $accBiayaBahan = JournalService::requireAccountIdByCode(['5200', '5100', '1330'], $db);
+                // Accounting Journal for Finished Goods Production (hanya jika belum ada jurnal HPP untuk SPK ini)
+                $stmtDupJ = $db->prepare("
+                    SELECT COUNT(*) FROM journal_entries
+                    WHERE (ref_type IN ('production_hpp', 'production_order') AND ref_id = :id1)
+                       OR (ref_type = 'production_qc_release' AND ref_id IN (SELECT id FROM production_outputs WHERE production_order_id = :id2))
+                ");
+                $stmtDupJ->execute([':id1' => $pdoId, ':id2' => $pdoId]);
+                $hasExistingHppJournal = (int)$stmtDupJ->fetchColumn() > 0;
 
-                $journalLines = [
-                    [
-                        'account_id'  => $accBarangJadi,
-                        'description' => "Penerimaan hasil barang jadi produksi {$pdo['product_name']} ({$qtyGood} {$pdo['unit_name']})",
-                        'debit'       => $totalProdValue,
-                        'credit'      => 0.00,
-                    ],
-                    [
-                        'account_id'  => $accBiayaBahan,
-                        'description' => "Pengakuan biaya produksi SPK {$pdo['po_number']}",
-                        'debit'       => 0.00,
-                        'credit'      => $totalProdValue,
-                    ],
-                ];
+                if ($totalProdValue > 0 && !$hasExistingHppJournal) {
+                    $accBarangJadi = JournalService::requireAccountIdByCode('1340', $db);
+                    $accWip        = JournalService::requireAccountIdByCode(['1330', '5200', '5100'], $db);
 
-                JournalService::createEntry(
-                    date('Y-m-d'),
-                    'production_order',
-                    $pdoId,
-                    $pdo['po_number'],
-                    "Penyelesaian Hasil Produksi {$pdo['po_number']} - {$pdo['product_name']}",
-                    $journalLines,
-                    $user['id'],
-                    true,
-                    $db
-                );
+                    $journalLines = [
+                        [
+                            'account_id'  => $accBarangJadi,
+                            'description' => "Penerimaan hasil barang jadi produksi {$pdo['product_name']} ({$qtyGood} {$pdo['unit_name']})",
+                            'debit'       => $totalProdValue,
+                            'credit'      => 0.00,
+                        ],
+                        [
+                            'account_id'  => $accWip,
+                            'description' => "Penyelesaian WIP & Biaya Produksi SPK {$pdo['po_number']}",
+                            'debit'       => 0.00,
+                            'credit'      => $totalProdValue,
+                        ],
+                    ];
+
+                    JournalService::createEntry(
+                        date('Y-m-d'),
+                        'production_order',
+                        $pdoId,
+                        $pdo['po_number'],
+                        "Penyelesaian Hasil Produksi {$pdo['po_number']} - {$pdo['product_name']}",
+                        $journalLines,
+                        $user['id'],
+                        true,
+                        $db
+                    );
+                }
 
                 $db->commit();
                 setFlash('success', "Hasil produksi {$qtyGood} {$pdo['unit_name']} berhasil dimasukkan ke Gudang Barang Jadi, dan {$qtyScrap} tercatat sebagai scrap.");

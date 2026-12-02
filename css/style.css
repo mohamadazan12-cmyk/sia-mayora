@@ -726,6 +726,125 @@ table tr:hover td, .table tr:hover td {
     border-color: #9ca3af;
 }
 
+.btn-warning {
+    background: #d97706;
+    border-color: #d97706;
+    color: #fff;
+}
+.btn-warning:hover {
+    background: #b45309;
+    border-color: #b45309;
+    color: #fff;
+}
+
+.btn-outline-primary {
+    background: #ffffff;
+    border: 1px solid var(--mayora-red);
+    color: var(--mayora-red);
+}
+.btn-outline-primary:hover {
+    background: #FFF2F2;
+    border-color: var(--mayora-red-hover);
+    color: var(--mayora-red-hover);
+}
+
+.btn-outline-secondary {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    color: #334155;
+}
+.btn-outline-secondary:hover {
+    background: #f1f5f9;
+    border-color: #94a3b8;
+    color: #0f172a;
+}
+
+.btn-outline-success {
+    background: #ffffff;
+    border: 1px solid #16a34a;
+    color: #15803d;
+}
+.btn-outline-success:hover {
+    background: #f0fdf4;
+    border-color: #15803d;
+    color: #166534;
+}
+
+.btn-outline-warning {
+    background: #ffffff;
+    border: 1px solid #d97706;
+    color: #b45309;
+}
+.btn-outline-warning:hover {
+    background: #fffbeb;
+    border-color: #b45309;
+    color: #92400e;
+}
+
+.btn-outline-danger {
+    background: #ffffff;
+    border: 1px solid #dc2626;
+    color: #b91c1c;
+}
+.btn-outline-danger:hover {
+    background: #fef2f2;
+    border-color: #b91c1c;
+    color: #991b1b;
+}
+
+.btn-outline-info {
+    background: #ffffff;
+    border: 1px solid #0284c7;
+    color: #0369a1;
+}
+.btn-outline-info:hover {
+    background: #f0f9ff;
+    border-color: #0369a1;
+    color: #075985;
+}
+
+/* Standardisasi Label Field Wajib */
+.form-label.required::after,
+label.required::after {
+    content: " *";
+    color: #dc2626;
+    font-weight: 700;
+}
+
+/* Standardisasi Filter Bar Responsif */
+.sia-filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: flex-end;
+    background: #ffffff;
+    padding: 14px 16px;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    margin-bottom: 18px;
+}
+.sia-filter-bar .sia-filter-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 140px;
+}
+.sia-filter-bar .sia-filter-search {
+    flex: 1 1 240px;
+}
+.sia-filter-bar .sia-filter-actions {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+@media (max-width: 768px) {
+    .sia-filter-bar .sia-filter-group,
+    .sia-filter-bar .sia-filter-search,
+    .sia-filter-bar .sia-filter-actions {
+        flex: 1 1 100%;
+    }
+}
+
 /* -------------------------------------------------------------
  * Forms & Inputs
  * ----------------------------------------------------------- */

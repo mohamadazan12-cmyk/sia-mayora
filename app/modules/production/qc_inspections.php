@@ -12,10 +12,210 @@ $db = getDbConnection();
 $user = currentUser();
 
 $activeTab = $_GET['tab'] ?? 'pending';
+$canEditQc = hasRole(['Administrator', 'admin', 'qc', 'ppic', 'produksi', 'Quality Control', 'Production Manager']);
+
+/**
+ * Integrasi Keputusan QC ke Output Produksi, Batch FEFO, Move Ticket, Stok Gudang, & Jurnal HPP
+ */
+function applyQcDecisionToProduction(PDO $db, int $qcId, string $qcResult, string $findings, array $user): void {
+    $stmtQc = $db->prepare("SELECT * FROM qc_inspections WHERE id = :id");
+    $stmtQc->execute([':id' => $qcId]);
+    $qc = $stmtQc->fetch(PDO::FETCH_ASSOC);
+    if (!$qc || $qc['ref_type'] !== 'production' || empty($qc['ref_id'])) {
+        return;
+    }
+
+    $pdoId = (int)$qc['ref_id'];
+    $stmtPdo = $db->prepare("
+        SELECT pdo.*, i.name AS product_name, i.cost_price, u.name AS unit_name
+        FROM production_orders pdo
+        JOIN items i ON pdo.product_item_id = i.id
+        LEFT JOIN units u ON i.unit_id = u.id
+        WHERE pdo.id = :id
+    ");
+    $stmtPdo->execute([':id' => $pdoId]);
+    $pdo = $stmtPdo->fetch(PDO::FETCH_ASSOC);
+    if (!$pdo) {
+        return;
+    }
+
+    // Cari production_output yang terhubung dengan QC ini
+    $stmtOut = $db->prepare("SELECT * FROM production_outputs WHERE qc_inspection_id = :qcid ORDER BY id DESC LIMIT 1");
+    $stmtOut->execute([':qcid' => $qcId]);
+    $out = $stmtOut->fetch(PDO::FETCH_ASSOC);
+
+    if ($qcResult === 'pass') {
+        if ($out && $out['status'] !== 'passed') {
+            $qtyGood = (float)$out['qty_good'];
+            $db->prepare("UPDATE production_outputs SET status = 'passed', updated_at = NOW() WHERE id = :id")
+               ->execute([':id' => $out['id']]);
+
+            if (!empty($out['batch_number'])) {
+                $db->prepare("
+                    UPDATE product_batches
+                    SET status = 'passed', qc_inspection_id = :qcid, notes = CONCAT(COALESCE(notes, ''), ' | Rilis QC Pass')
+                    WHERE production_order_id = :pdo_id AND batch_number = :bnum
+                ")->execute([
+                    ':qcid'   => $qcId,
+                    ':pdo_id' => $pdoId,
+                    ':bnum'   => $out['batch_number'],
+                ]);
+            }
+
+            $db->prepare("
+                UPDATE move_tickets
+                SET status = 'received', received_by = :uid, updated_at = NOW()
+                WHERE production_order_id = :pdo_id AND status = 'in_transit'
+            ")->execute([
+                ':uid'    => $user['id'],
+                ':pdo_id' => $pdoId,
+            ]);
+
+            if ($qtyGood > 0) {
+                InventoryService::addStock(
+                    (int)$pdo['product_item_id'],
+                    (int)$out['warehouse_id'],
+                    $qtyGood,
+                    'production_output',
+                    (int)$out['id'],
+                    $pdo['po_number'],
+                    "Rilis QC {$qc['inspection_number']} - Batch {$out['batch_number']}",
+                    $user['id'],
+                    $db
+                );
+            }
+
+            $newActual = (float)$pdo['actual_qty'] + $qtyGood;
+            $newOrderStatus = ($newActual >= (float)$pdo['target_qty']) ? 'completed' : 'in_progress';
+            $db->prepare("
+                UPDATE production_orders
+                SET actual_qty = :act, status = :status,
+                    actual_end = IF(:status2 = 'completed', CURDATE(), actual_end),
+                    updated_at = NOW(), updated_by = :uid
+                WHERE id = :id
+            ")->execute([
+                ':act'     => $newActual,
+                ':status'  => $newOrderStatus,
+                ':status2' => $newOrderStatus,
+                ':uid'     => $user['id'],
+                ':id'      => $pdoId,
+            ]);
+
+            // Catat notifikasi agar Finance/Manager melakukan verifikasi biaya sebelum finalisasi jurnal HPP
+            if (class_exists('NotificationService')) {
+                foreach (['gudang', 'ppic'] as $targetRole) {
+                    NotificationService::create([
+                        'user_id'   => null,
+                        'role_code' => $targetRole,
+                        'title'     => "Batch Rilis QC LOLOS (PASS): {$pdo['po_number']}",
+                        'message'   => "Batch {$out['batch_number']} ({$pdo['product_name']}) LOLOS (PASS) QC ({$qc['inspection_number']}) dan resmi masuk stok gudang barang jadi.",
+                        'type'      => 'success',
+                        'category'  => 'qc',
+                        'link'      => "index.php?page=production/order_detail&id={$pdoId}",
+                        'ref_type'  => 'qc_release',
+                        'ref_id'    => $qcId,
+                    ]);
+                }
+                foreach (['finance', 'manajer'] as $finRole) {
+                    NotificationService::create([
+                        'user_id'   => null,
+                        'role_code' => $finRole,
+                        'title'     => "Verifikasi Biaya & Jurnal HPP Diperlukan: {$pdo['po_number']}",
+                        'message'   => "Batch {$out['batch_number']} ({$pdo['product_name']}) LOLOS (PASS) QC ({$qc['inspection_number']}). Silakan verifikasi biaya aktual dan finalisasi jurnal HPP.",
+                        'type'      => 'info',
+                        'category'  => 'hpp',
+                        'link'      => "index.php?page=production/hpp_summary&id={$pdoId}",
+                        'ref_type'  => 'production_hpp',
+                        'ref_id'    => $pdoId,
+                    ]);
+                }
+            }
+        } elseif (!$out) {
+            $db->prepare("UPDATE production_orders SET status = 'waiting_qc', updated_at = NOW(), updated_by = :uid WHERE id = :id")
+               ->execute([':uid' => $user['id'], ':id' => $pdoId]);
+        }
+    } elseif ($qcResult === 'fail') {
+        if ($out && $out['status'] !== 'failed') {
+            $db->prepare("UPDATE production_outputs SET status = 'failed', updated_at = NOW() WHERE id = :id")
+               ->execute([':id' => $out['id']]);
+            if (!empty($out['batch_number'])) {
+                $db->prepare("UPDATE product_batches SET status = 'failed' WHERE production_order_id = :pdo_id AND batch_number = :bnum")
+                   ->execute([':pdo_id' => $pdoId, ':bnum' => $out['batch_number']]);
+            }
+            $db->prepare("UPDATE move_tickets SET status = 'rejected', updated_at = NOW() WHERE production_order_id = :pdo_id AND status = 'in_transit'")
+               ->execute([':pdo_id' => $pdoId]);
+
+            $qtyFail = (float)$out['qty_good'];
+            if ($qtyFail > 0) {
+                $db->prepare("
+                    INSERT INTO scrap_records (production_order_id, production_output_id, item_id, qty, reason, scrap_date, created_by, created_at)
+                    VALUES (:pdo_id, :out_id, :item_id, :qty, :reason, CURDATE(), :uid, NOW())
+                ")->execute([
+                    ':pdo_id'  => $pdoId,
+                    ':out_id'  => $out['id'],
+                    ':item_id' => $pdo['product_item_id'],
+                    ':qty'     => $qtyFail,
+                    ':reason'  => "Ditolak QC ({$qc['inspection_number']}): " . ($findings ?: 'Tidak memenuhi standar mutu'),
+                    ':uid'     => $user['id'],
+                ]);
+                $db->prepare("UPDATE production_orders SET scrap_qty = scrap_qty + :q WHERE id = :id")
+                   ->execute([':q' => $qtyFail, ':id' => $pdoId]);
+            }
+        }
+        $db->prepare("UPDATE production_orders SET status = 'rework', notes = CONCAT_WS(' | Ditolak QC: ', notes, :reason), updated_at = NOW(), updated_by = :uid WHERE id = :id")
+           ->execute([':reason' => $findings ?: 'Hasil uji QC ditolak', ':uid' => $user['id'], ':id' => $pdoId]);
+
+        if (class_exists('NotificationService')) {
+            NotificationService::create([
+                'user_id'   => null,
+                'role_code' => 'ppic',
+                'title'     => "Batch Ditolak QC: {$pdo['po_number']}",
+                'message'   => "Inspeksi {$qc['inspection_number']} menyatakan batch DITOLAK (Fail). Tindak lanjuti di lantai produksi.",
+                'type'      => 'danger',
+                'category'  => 'qc',
+                'link'      => "index.php?page=production/order_detail&id={$pdoId}",
+                'ref_type'  => 'qc_reject',
+                'ref_id'    => $qcId,
+            ]);
+        }
+    } elseif ($qcResult === 'conditional') {
+        if ($out) {
+            $db->prepare("UPDATE production_outputs SET status = 'rework', updated_at = NOW() WHERE id = :id")
+               ->execute([':id' => $out['id']]);
+            if (!empty($out['batch_number'])) {
+                $db->prepare("UPDATE product_batches SET status = 'rework' WHERE production_order_id = :pdo_id AND batch_number = :bnum")
+                   ->execute([':pdo_id' => $pdoId, ':bnum' => $out['batch_number']]);
+            }
+            $db->prepare("UPDATE move_tickets SET status = 'rejected', updated_at = NOW() WHERE production_order_id = :pdo_id AND status = 'in_transit'")
+               ->execute([':pdo_id' => $pdoId]);
+        }
+        $db->prepare("UPDATE production_orders SET status = 'rework', notes = CONCAT_WS(' | Rework QC: ', notes, :reason), updated_at = NOW(), updated_by = :uid WHERE id = :id")
+           ->execute([':reason' => $findings ?: 'Perlu pengerjaan ulang (rework)', ':uid' => $user['id'], ':id' => $pdoId]);
+
+        if (class_exists('NotificationService')) {
+            NotificationService::create([
+                'user_id'   => null,
+                'role_code' => 'ppic',
+                'title'     => "Batch Perlu Rework: {$pdo['po_number']}",
+                'message'   => "Inspeksi {$qc['inspection_number']} meminta REWORK sebelum batch dapat dirilis.",
+                'type'      => 'warning',
+                'category'  => 'qc',
+                'link'      => "index.php?page=production/order_detail&id={$pdoId}",
+                'ref_type'  => 'qc_rework',
+                'ref_id'    => $qcId,
+            ]);
+        }
+    }
+}
 
 // Handle POST: Create, Edit, Delete QC
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     requireCsrf();
+    if (!$canEditQc) {
+        setFlash('error', 'Anda tidak memiliki otorisasi untuk mengubah data inspeksi Quality Control.');
+        header('Location: index.php?page=production/qc_inspections&tab=' . $activeTab);
+        exit;
+    }
     $action = $_POST['action'] ?? '';
 
     if ($action === 'create_qc') {
@@ -44,6 +244,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new Exception("Inspeksi QC hanya dapat dilakukan pada SPK yang berstatus 'Sedang Berjalan' (in_progress), 'Menunggu QC' (waiting_qc), atau 'Perlu Rework' (rework). Status saat ini: " . $checkPdo['status']);
             }
 
+            $db->beginTransaction();
             $inspNumber = generateDocNumber('QC', 'qc_inspections', 'inspection_number');
 
             $stmtQc = $db->prepare("
@@ -63,27 +264,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':notes'   => $notes,
                 ':uid'     => $user['id'],
             ]);
-            $qcId = $db->lastInsertId();
+            $qcId = (int)$db->lastInsertId();
 
-            // Integrasi Workflow Produksi: Hasil QC memengaruhi status SPK
-            if ($qcResult === 'fail') {
-                $db->prepare("UPDATE production_orders SET status = 'rework', notes = CONCAT_WS(' | Cacat Mutu QC: ', notes, :reason), updated_at = NOW(), updated_by = :uid WHERE id = :id")->execute([
-                    ':reason' => $findings ?: 'Hasil uji QC ditolak/afkir',
-                    ':uid'    => $user['id'],
-                    ':id'     => $pdoId,
-                ]);
-            } elseif ($qcResult === 'conditional') {
-                $db->prepare("UPDATE production_orders SET status = 'rework', notes = CONCAT_WS(' | Rework QC: ', notes, :reason), updated_at = NOW(), updated_by = :uid WHERE id = :id")->execute([
-                    ':reason' => $findings ?: 'Perlu penyesuaian parameter mesin atau formulasi sebelum rilis',
-                    ':uid'    => $user['id'],
-                    ':id'     => $pdoId,
-                ]);
-            } elseif ($qcResult === 'pass') {
-                $db->prepare("UPDATE production_orders SET status = 'waiting_qc', updated_at = NOW(), updated_by = :uid WHERE id = :id")->execute([
-                    ':uid' => $user['id'],
-                    ':id'  => $pdoId,
-                ]);
-            }
+            // Integrasi Workflow Produksi: Hasil QC memengaruhi status SPK, Output, Batch, Move Ticket, Stok & Jurnal
+            applyQcDecisionToProduction($db, $qcId, $qcResult, $findings, $user);
 
             logAudit($user['id'], 'create', 'qc_inspections', $qcId, null, [
                 'inspection_number' => $inspNumber,
@@ -91,10 +275,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'result'            => $qcResult,
             ]);
 
+            $db->commit();
             setFlash('success', "Inspeksi QC {$inspNumber} berhasil dicatat dengan hasil: " . strtoupper($qcResult) . ".");
             header('Location: index.php?page=production/qc_inspections&tab=' . ($qcResult === 'pending' ? 'pending' : 'history'));
             exit;
         } catch (Exception $e) {
+            if ($db->inTransaction()) $db->rollBack();
             setFlash('error', 'Gagal mencatat inspeksi QC: ' . $e->getMessage());
             header('Location: index.php?page=production/qc_inspections&tab=' . $activeTab);
             exit;
@@ -121,6 +307,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new Exception('Data inspeksi QC tidak ditemukan.');
             }
 
+            $db->beginTransaction();
+
             $db->prepare("
                 UPDATE qc_inspections 
                 SET parameters = :params, result = :res, findings = :find, notes = :notes,
@@ -135,19 +323,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':id'     => $qcId,
             ]);
 
-            // Sinkronkan status SPK jika ref_type adalah production
+            // Sinkronkan status SPK, Output Karantina, Batch FEFO, Move Ticket, Stok Gudang, & Jurnal HPP
             if ($oldQc['ref_type'] === 'production' && !empty($oldQc['ref_id'])) {
-                if ($qcResult === 'fail' || $qcResult === 'conditional') {
-                    $db->prepare("UPDATE production_orders SET status = 'rework', updated_at = NOW(), updated_by = :uid WHERE id = :id")->execute([
-                        ':uid' => $user['id'],
-                        ':id'  => $oldQc['ref_id'],
-                    ]);
-                } elseif ($qcResult === 'pass') {
-                    $db->prepare("UPDATE production_orders SET status = 'waiting_qc', updated_at = NOW(), updated_by = :uid WHERE id = :id")->execute([
-                        ':uid' => $user['id'],
-                        ':id'  => $oldQc['ref_id'],
-                    ]);
-                }
+                applyQcDecisionToProduction($db, $qcId, $qcResult, $findings, $user);
             }
 
             logAudit($user['id'], 'update', 'qc_inspections', $qcId, $oldQc, [
@@ -155,10 +333,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'findings' => $findings,
             ]);
 
+            $db->commit();
             setFlash('success', "Inspeksi QC {$oldQc['inspection_number']} berhasil diperbarui.");
-            header('Location: index.php?page=production/qc_inspections&tab=' . $activeTab);
+            header('Location: index.php?page=production/qc_inspections&tab=' . ($qcResult === 'pending' ? 'pending' : 'history'));
             exit;
         } catch (Exception $e) {
+            if ($db->inTransaction()) $db->rollBack();
             setFlash('error', 'Gagal memperbarui QC: ' . $e->getMessage());
             header('Location: index.php?page=production/qc_inspections&tab=' . $activeTab);
             exit;
@@ -217,22 +397,25 @@ $perPage = 15;
 $where = ["qc.ref_type = 'production'"];
 $params = [];
 
-if ($activeTab === 'pending') {
-    $where[] = "qc.result = 'pending'";
-} elseif ($activeTab === 'in_process') {
-    $where[] = "pdo.status = 'in_progress'";
-} elseif ($activeTab === 'history') {
-    $where[] = "qc.result IN ('pass', 'fail', 'conditional')";
-}
-
-if ($search !== '') {
-    $where[] = '(qc.inspection_number LIKE :q OR pdo.po_number LIKE :q OR i.name LIKE :q OR qc.findings LIKE :q)';
-    $params[':q'] = "%{$search}%";
-}
-
 if ($result !== '') {
     $where[] = 'qc.result = :result';
     $params[':result'] = $result;
+} else {
+    if ($activeTab === 'pending') {
+        $where[] = "qc.result = 'pending'";
+    } elseif ($activeTab === 'in_process') {
+        $where[] = "pdo.status = 'in_progress'";
+    } elseif ($activeTab === 'history') {
+        $where[] = "qc.result IN ('pass', 'fail', 'conditional')";
+    }
+}
+
+if ($search !== '') {
+    $where[] = '(qc.inspection_number LIKE :q1 OR pdo.po_number LIKE :q2 OR i.name LIKE :q3 OR qc.findings LIKE :q4)';
+    $params[':q1'] = "%{$search}%";
+    $params[':q2'] = "%{$search}%";
+    $params[':q3'] = "%{$search}%";
+    $params[':q4'] = "%{$search}%";
 }
 
 $whereSql = implode(' AND ', $where);
@@ -275,7 +458,7 @@ $countPendingQc = (int)$db->query("SELECT COUNT(*) FROM qc_inspections WHERE ref
 $countPassQc    = (int)$db->query("SELECT COUNT(*) FROM qc_inspections WHERE ref_type = 'production' AND result = 'pass'")->fetchColumn();
 $countFailQc    = (int)$db->query("SELECT COUNT(*) FROM qc_inspections WHERE ref_type = 'production' AND result IN ('fail', 'conditional')")->fetchColumn();
 $totalQc        = $countPassQc + $countFailQc;
-$passRate       = $totalQc > 0 ? round(($countPassQc / $totalQc) * 100, 1) : 98.4;
+$passRate       = $totalQc > 0 ? round(($countPassQc / $totalQc) * 100, 1) : 0;
 
 include __DIR__ . '/../../includes/header.php';
 ?>
@@ -344,7 +527,7 @@ include __DIR__ . '/../../includes/header.php';
         </button>
         <button type="button" class="btn btn-primary" onclick="openCreateQcModal();" style="background: #EE2726; border-color: #EE2726; font-size: 13px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px;">
             <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
-            + Form Inspeksi Mutu Baru
+            Form Inspeksi Mutu Baru
         </button>
     </div>
 </div>
@@ -369,9 +552,9 @@ include __DIR__ . '/../../includes/header.php';
         <div style="font-size: 11.5px; color: #dc2626; font-weight: 600;">Koreksi Parameter Mesin</div>
     </div>
     <div class="qc-kpi-card">
-        <div style="font-size: 12px; font-weight: 600; color: #64748b;">Rata-rata Waktu Uji Lab</div>
-        <div style="font-size: 26px; font-weight: 800; color: #0f172a; margin: 6px 0;">35 Menit</div>
-        <div style="font-size: 11.5px; color: #16a34a; font-weight: 600;">Sesuai Standar SOP QC</div>
+        <div style="font-size: 12px; font-weight: 600; color: #64748b;">Total Riwayat Uji QC</div>
+        <div style="font-size: 26px; font-weight: 800; color: #0f172a; margin: 6px 0;"><?= $totalQc ?> Batch</div>
+        <div style="font-size: 11.5px; color: #16a34a; font-weight: 600;"><?= $countPassQc ?> Lolos &bull; <?= $countFailQc ?> Ditolak/Rework</div>
     </div>
 </div>
 
@@ -403,12 +586,12 @@ include __DIR__ . '/../../includes/header.php';
         <input type="text" name="q" value="<?= e($search) ?>" placeholder="Cari nomor QC, SPK, produk, temuan lab..." style="min-width: 280px; font-size: 13px;">
     </div>
     <div class="filter-group">
-        <select name="result" style="font-size: 13px;">
+        <select name="result" style="font-size: 13px; min-width: 240px;">
             <option value="">-- Semua Hasil Keputusan QC --</option>
-            <option value="pass" <?= $result === 'pass' ? 'selected' : '' ?>>Lolos (Pass)</option>
-            <option value="fail" <?= $result === 'fail' ? 'selected' : '' ?>>Tidak Lolos / Ditolak (Fail)</option>
-            <option value="conditional" <?= $result === 'conditional' ? 'selected' : '' ?>>Lolos Bersyarat / Rework</option>
-            <option value="pending" <?= $result === 'pending' ? 'selected' : '' ?>>Menunggu Uji (Pending)</option>
+            <option value="pass" <?= $result === 'pass' ? 'selected' : '' ?>>LOLOS (PASS)</option>
+            <option value="fail" <?= $result === 'fail' ? 'selected' : '' ?>>DITOLAK (FAIL)</option>
+            <option value="conditional" <?= $result === 'conditional' ? 'selected' : '' ?>>REWORK (BERSYARAT)</option>
+            <option value="pending" <?= $result === 'pending' ? 'selected' : '' ?>>MENUNGGU UJI (PENDING)</option>
         </select>
     </div>
     <button type="submit" class="btn btn-secondary btn-sm" style="font-size: 12.5px;">Filter</button>
@@ -478,18 +661,18 @@ include __DIR__ . '/../../includes/header.php';
                                 </td>
                                 <td style="padding: 10px 14px;" class="text-center">
                                     <?php if ($ab['last_qc_result'] === 'pass'): ?>
-                                        <span class="badge" style="background: #dcfce7; color: #15803d; font-size: 11px; font-weight: 700; padding: 2px 7px;">Lolos</span>
+                                        <span class="badge" style="background: #dcfce7; color: #15803d; font-size: 11px; font-weight: 700; padding: 2px 7px;">LOLOS (PASS)</span>
                                     <?php elseif ($ab['last_qc_result'] === 'fail'): ?>
-                                        <span class="badge" style="background: #fee2e2; color: #b91c1c; font-size: 11px; font-weight: 700; padding: 2px 7px;">Ditolak</span>
+                                        <span class="badge" style="background: #fee2e2; color: #b91c1c; font-size: 11px; font-weight: 700; padding: 2px 7px;">DITOLAK (FAIL)</span>
                                     <?php elseif ($ab['last_qc_result'] === 'conditional'): ?>
-                                        <span class="badge" style="background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 700; padding: 2px 7px;">Rework</span>
+                                        <span class="badge" style="background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 700; padding: 2px 7px;">REWORK</span>
                                     <?php else: ?>
                                         <span class="badge" style="background: #f1f5f9; color: #64748b; font-size: 11px; font-weight: 600; padding: 2px 7px;">Belum Diuji</span>
                                     <?php endif; ?>
                                 </td>
                                 <td style="padding: 10px 14px;" class="text-center">
                                     <button type="button" class="btn btn-sm btn-primary" onclick="openCreateQcModal(<?= $ab['id'] ?>);" style="background: #EE2726; border-color: #EE2726; font-size: 11px; padding: 3px 10px; font-weight: 700;">
-                                        🧪 Uji In-Process
+                                        Uji In-Process
                                     </button>
                                 </td>
                             </tr>
@@ -502,7 +685,7 @@ include __DIR__ . '/../../includes/header.php';
 <?php endif; ?>
 
 <!-- Tabel Hasil & Antrean Inspeksi QC -->
-<div class="card" style="border-radius: 10px; overflow: hidden;">
+<div class="card" style="border-radius: 10px; overflow: visible;">
     <div class="table-responsive">
         <table class="table table-striped" style="font-size: 13px;">
             <thead>
@@ -550,48 +733,67 @@ include __DIR__ . '/../../includes/header.php';
                             <td class="text-center" style="padding: 12px 14px;">
                                 <?php if ($qc['result'] === 'pass'): ?>
                                     <span class="badge" style="background: #dcfce7; color: #15803d; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
-                                        Lolos (Pass)
+                                        LOLOS (PASS)
                                     </span>
                                 <?php elseif ($qc['result'] === 'fail'): ?>
                                     <span class="badge" style="background: #fee2e2; color: #b91c1c; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
-                                        Ditolak (Fail)
+                                        DITOLAK (FAIL)
                                     </span>
                                 <?php elseif ($qc['result'] === 'conditional'): ?>
                                     <span class="badge" style="background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
-                                        Rework
+                                        REWORK
                                     </span>
                                 <?php else: ?>
                                     <span class="badge" style="background: #f1f5f9; color: #475569; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
-                                        Menunggu Uji
+                                        MENUNGGU UJI
                                     </span>
                                 <?php endif; ?>
                             </td>
                             <td class="text-center" style="white-space:nowrap; padding: 12px 14px;">
-                                <button type="button" class="btn btn-sm btn-secondary btn-detail-qc"
-                                    data-num="<?= e($qc['inspection_number']) ?>"
-                                    data-po="<?= e($qc['po_number']) ?>"
-                                    data-prod="<?= e($qc['product_name']) ?>"
-                                    data-date="<?= formatDate($qc['inspection_date']) ?>"
-                                    data-inspector="<?= e($qc['inspector_name'] ?: 'Tim QC Lab') ?>"
-                                    data-params="<?= e($qc['parameters'] ?: '-') ?>"
-                                    data-findings="<?= e($qc['findings'] ?: '-') ?>"
-                                    data-notes="<?= e($qc['notes'] ?: '-') ?>"
-                                    data-result="<?= e($qc['result']) ?>"
-                                    style="font-size: 11px; padding: 3px 8px;">
-                                    Detail Lab
-                                </button>
-                                <button type="button" class="btn btn-sm btn-secondary btn-edit-qc"
-                                    data-id="<?= $qc['id'] ?>"
-                                    data-num="<?= e($qc['inspection_number']) ?>"
-                                    data-po="<?= e($qc['po_number']) ?>"
-                                    data-prod="<?= e($qc['product_name']) ?>"
-                                    data-params="<?= e($qc['parameters'] ?: '') ?>"
-                                    data-res="<?= e($qc['result']) ?>"
-                                    data-find="<?= e($qc['findings'] ?: '') ?>"
-                                    data-notes="<?= e($qc['notes'] ?: '') ?>"
-                                    style="font-size: 11px; padding: 3px 8px;">
-                                    Edit
-                                </button>
+                                <div class="btn-group" style="display:inline-flex; gap:4px; align-items:center;">
+                                    <button type="button" class="btn btn-sm btn-secondary btn-detail-qc"
+                                        data-num="<?= e($qc['inspection_number']) ?>"
+                                        data-po="<?= e($qc['po_number']) ?>"
+                                        data-prod="<?= e($qc['product_name']) ?>"
+                                        data-date="<?= formatDate($qc['inspection_date']) ?>"
+                                        data-inspector="<?= e($qc['inspector_name'] ?: 'Tim QC Lab') ?>"
+                                        data-params="<?= e($qc['parameters'] ?: '-') ?>"
+                                        data-findings="<?= e($qc['findings'] ?: '-') ?>"
+                                        data-notes="<?= e($qc['notes'] ?: '-') ?>"
+                                        data-result="<?= e($qc['result']) ?>"
+                                        style="font-size: 11px; padding: 3px 8px;">
+                                        Detail
+                                    </button>
+                                    <?php if ($canEditQc): ?>
+                                    <button type="button" class="btn btn-sm btn-outline-primary btn-edit-qc"
+                                        data-id="<?= $qc['id'] ?>"
+                                        data-num="<?= e($qc['inspection_number']) ?>"
+                                        data-po="<?= e($qc['po_number']) ?>"
+                                        data-prod="<?= e($qc['product_name']) ?>"
+                                        data-params="<?= e($qc['parameters'] ?: '') ?>"
+                                        data-res="<?= e($qc['result']) ?>"
+                                        data-find="<?= e($qc['findings'] ?: '') ?>"
+                                        data-notes="<?= e($qc['notes'] ?: '') ?>"
+                                        style="font-size: 11px; padding: 3px 8px;">
+                                        Edit
+                                    </button>
+                                    <?php endif; ?>
+                                    <?php if ($qc['result'] === 'pass'): ?>
+                                    <button type="button" class="btn btn-sm btn-outline-success btn-print-coa"
+                                        data-num="<?= e($qc['inspection_number']) ?>"
+                                        data-po="<?= e($qc['po_number']) ?>"
+                                        data-prod="<?= e($qc['product_name']) ?>"
+                                        data-date="<?= formatDate($qc['inspection_date']) ?>"
+                                        data-inspector="<?= e($qc['inspector_name'] ?: 'Tim QC Lab') ?>"
+                                        data-params="<?= e($qc['parameters'] ?: '-') ?>"
+                                        data-findings="<?= e($qc['findings'] ?: '-') ?>"
+                                        data-notes="<?= e($qc['notes'] ?: '-') ?>"
+                                        data-result="<?= e($qc['result']) ?>"
+                                        style="font-size: 11px; padding: 3px 8px;">
+                                        Cetak Sertifikat Rilis
+                                    </button>
+                                    <?php endif; ?>
+                                </div>
                             </td>
                         </tr>
                     <?php endforeach; ?>
@@ -645,9 +847,9 @@ include __DIR__ . '/../../includes/header.php';
                         <div class="form-group mb-0">
                             <label class="form-label required" style="font-weight: 700; font-size: 12.5px;">Keputusan Hasil Uji</label>
                             <select name="result" class="form-control" required style="font-size: 13px;">
-                                <option value="pass" selected>Lolos Standar Mutu (Pass) &rarr; Siap Rilis</option>
-                                <option value="conditional">Lolos Bersyarat / Rework &rarr; Perlu Penyesuaian</option>
-                                <option value="fail">Ditolak / Afkir (Fail) &rarr; Karantina/Rework</option>
+                                <option value="pass" selected>LOLOS (PASS) &rarr; Siap Rilis ke Gudang</option>
+                                <option value="conditional">REWORK (BERSYARAT) &rarr; Perlu Penyesuaian</option>
+                                <option value="fail">DITOLAK (FAIL) &rarr; Karantina / Afkir</option>
                                 <option value="pending">Menunggu Hasil Uji Mikro (Pending)</option>
                             </select>
                         </div>
@@ -702,9 +904,9 @@ include __DIR__ . '/../../includes/header.php';
                     <div class="form-group mb-3">
                         <label class="form-label required" style="font-weight: 700; font-size: 12.5px;">Keputusan Hasil Uji</label>
                         <select name="result" id="editQcResult" class="form-control" required style="font-size: 13px;">
-                            <option value="pass">Lolos Standar Mutu (Pass) &rarr; Siap Rilis</option>
-                            <option value="conditional">Lolos Bersyarat / Rework &rarr; Perlu Penyesuaian</option>
-                            <option value="fail">Ditolak / Afkir (Fail) &rarr; Karantina/Rework</option>
+                            <option value="pass">LOLOS (PASS) &rarr; Siap Rilis ke Gudang</option>
+                            <option value="conditional">REWORK (BERSYARAT) &rarr; Perlu Penyesuaian</option>
+                            <option value="fail">DITOLAK (FAIL) &rarr; Karantina / Afkir</option>
                             <option value="pending">Menunggu Hasil Uji Mikro (Pending)</option>
                         </select>
                     </div>
@@ -752,21 +954,22 @@ include __DIR__ . '/../../includes/header.php';
                     <div><strong>Tanggal Uji:</strong> <span id="detailQcDate"></span></div>
                     <div><strong>Produk Diuji:</strong> <span id="detailQcProd"></span></div>
                     <div><strong>Petugas QC:</strong> <span id="detailQcInspector"></span></div>
+                    <div style="grid-column: 1 / -1;"><strong>Status Keputusan:</strong> <span id="detailQcResultBadge" class="badge"></span></div>
                 </div>
 
                 <div style="margin-bottom: 12px;">
-                    <label style="font-weight: 700; color: #1e293b; margin-bottom: 4px; display: block;">Parameter Pengujian Lab:</label>
-                    <div id="detailQcParams" style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; line-height: 1.5;"></div>
+                    <label style="font-weight: 700; color: #1e293b; margin-bottom: 4px; display: block;">Parameter Pengujian Lab (Lengkap):</label>
+                    <div id="detailQcParams" style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;"></div>
                 </div>
 
                 <div style="margin-bottom: 12px;">
                     <label style="font-weight: 700; color: #1e293b; margin-bottom: 4px; display: block;">Temuan Lab:</label>
-                    <div id="detailQcFindings" style="color: #475569;"></div>
+                    <div id="detailQcFindings" style="color: #475569; white-space: pre-wrap; word-break: break-word;"></div>
                 </div>
 
                 <div>
                     <label style="font-weight: 700; color: #1e293b; margin-bottom: 4px; display: block;">Catatan / Rekomendasi Rilis:</label>
-                    <div id="detailQcNotes" style="color: #475569;"></div>
+                    <div id="detailQcNotes" style="color: #475569; white-space: pre-wrap; word-break: break-word;"></div>
                 </div>
             </div>
             <div class="modal-footer" style="justify-content: space-between;">
@@ -918,18 +1121,54 @@ function closeStandardParamsModal() {
 }
 
 document.addEventListener('DOMContentLoaded', function() {
+    // Helper populate detail modal
+    function populateDetailQcModal(btn) {
+        document.getElementById('detailQcNum').textContent = btn.dataset.num;
+        document.getElementById('detailQcPo').textContent = btn.dataset.po;
+        document.getElementById('detailQcDate').textContent = btn.dataset.date;
+        document.getElementById('detailQcProd').textContent = btn.dataset.prod;
+        document.getElementById('detailQcInspector').textContent = btn.dataset.inspector;
+        document.getElementById('detailQcParams').textContent = btn.dataset.params;
+        document.getElementById('detailQcFindings').textContent = btn.dataset.findings;
+        document.getElementById('detailQcNotes').textContent = btn.dataset.notes;
+
+        const badge = document.getElementById('detailQcResultBadge');
+        if (badge) {
+            const res = btn.dataset.result || 'pending';
+            if (res === 'pass') {
+                badge.textContent = 'LOLOS (PASS)';
+                badge.style.background = '#dcfce7';
+                badge.style.color = '#15803d';
+            } else if (res === 'fail') {
+                badge.textContent = 'DITOLAK (FAIL)';
+                badge.style.background = '#fee2e2';
+                badge.style.color = '#b91c1c';
+            } else if (res === 'conditional') {
+                badge.textContent = 'REWORK (BERSYARAT)';
+                badge.style.background = '#fef3c7';
+                badge.style.color = '#92400e';
+            } else {
+                badge.textContent = 'MENUNGGU UJI (PENDING)';
+                badge.style.background = '#f1f5f9';
+                badge.style.color = '#475569';
+            }
+        }
+    }
+
     // Detail QC buttons
     document.querySelectorAll('.btn-detail-qc').forEach(function(btn) {
         btn.addEventListener('click', function() {
-            document.getElementById('detailQcNum').textContent = this.dataset.num;
-            document.getElementById('detailQcPo').textContent = this.dataset.po;
-            document.getElementById('detailQcDate').textContent = this.dataset.date;
-            document.getElementById('detailQcProd').textContent = this.dataset.prod;
-            document.getElementById('detailQcInspector').textContent = this.dataset.inspector;
-            document.getElementById('detailQcParams').textContent = this.dataset.params;
-            document.getElementById('detailQcFindings').textContent = this.dataset.findings;
-            document.getElementById('detailQcNotes').textContent = this.dataset.notes;
+            populateDetailQcModal(this);
             openDetailQcModal();
+        });
+    });
+
+    // Print Sertifikat Rilis (COA) buttons
+    document.querySelectorAll('.btn-print-coa').forEach(function(btn) {
+        btn.addEventListener('click', function() {
+            populateDetailQcModal(this);
+            openDetailQcModal();
+            setTimeout(function() { window.print(); }, 250);
         });
     });
 

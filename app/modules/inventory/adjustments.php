@@ -400,6 +400,8 @@ $stmtMetrics = $db->prepare("
         COALESCE(SUM(sm.qty_out), 0) AS total_deficit
     FROM stock_movements sm
     JOIN items i ON sm.item_id = i.id
+    LEFT JOIN item_categories c ON i.category_id = c.id
+    JOIN warehouses w ON sm.warehouse_id = w.id
     WHERE {$histWhereSql}
 ");
 $stmtMetrics->execute($histParams);
@@ -410,6 +412,8 @@ $stmtCount = $db->prepare("
     SELECT COUNT(sm.id)
     FROM stock_movements sm
     JOIN items i ON sm.item_id = i.id
+    LEFT JOIN item_categories c ON i.category_id = c.id
+    JOIN warehouses w ON sm.warehouse_id = w.id
     WHERE {$histWhereSql}
 ");
 $stmtCount->execute($histParams);
@@ -425,7 +429,7 @@ $stmtHistory = $db->prepare("
            u_acc.full_name AS operator_name
     FROM stock_movements sm
     JOIN items i ON sm.item_id = i.id
-    JOIN item_categories c ON i.category_id = c.id
+    LEFT JOIN item_categories c ON i.category_id = c.id
     JOIN warehouses w ON sm.warehouse_id = w.id
     LEFT JOIN units u ON i.unit_id = u.id
     LEFT JOIN users u_acc ON sm.user_id = u_acc.id

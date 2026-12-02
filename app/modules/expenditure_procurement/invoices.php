@@ -93,6 +93,7 @@ include __DIR__ . '/../../includes/header.php';
             <option value="partially_paid" <?= $status === 'partially_paid' ? 'selected' : '' ?>>Lunas Sebagian</option>
             <option value="paid" <?= $status === 'paid' ? 'selected' : '' ?>>Lunas</option>
             <option value="disputed" <?= $status === 'disputed' ? 'selected' : '' ?>>Sengketa / Beda</option>
+            <option value="cancelled" <?= $status === 'cancelled' ? 'selected' : '' ?>>Dibatalkan</option>
         </select>
     </div>
     <button type="submit" class="btn btn-secondary btn-sm">Filter</button>

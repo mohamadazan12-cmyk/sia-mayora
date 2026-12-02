@@ -49,7 +49,7 @@ $currentPage = $_GET['page'] ?? 'dashboard';
     <!-- Chart.js for Executive & Operational Dashboards Visualizations -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <!-- Corporate CSS Stylesheet -->
-    <link rel="stylesheet" href="css/style.css">
+    <link rel="stylesheet" href="css/style.css?v=20261202">
 </head>
 <body>
 <div class="app">
