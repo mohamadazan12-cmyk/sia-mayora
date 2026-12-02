@@ -164,7 +164,7 @@ include __DIR__ . '/../../includes/header.php';
             <select name="category" onchange="this.form.submit()" style="padding: 6px 12px; font-size: 13px; border: 1px solid #cbd5e1; border-radius: 6px;">
                 <option value="all" <?= $filterCategory === 'all' ? 'selected' : '' ?>>Semua Kategori</option>
                 <option value="procurement" <?= $filterCategory === 'procurement' ? 'selected' : '' ?>>Pengadaan & Pembelian</option>
-                <option value="production" <?= $filterCategory === 'production' ? 'selected' : '' ?>>Produksi & PPIC</option>
+                <option value="production" <?= $filterCategory === 'production' ? 'selected' : '' ?>>Eksekusi Produksi</option>
                 <option value="qc" <?= $filterCategory === 'qc' ? 'selected' : '' ?>>Quality Control</option>
                 <option value="inventory" <?= $filterCategory === 'inventory' ? 'selected' : '' ?>>Gudang & Stok</option>
                 <option value="finance" <?= $filterCategory === 'finance' ? 'selected' : '' ?>>Keuangan & Akuntansi</option>

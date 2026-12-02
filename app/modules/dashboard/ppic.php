@@ -96,7 +96,7 @@ $prodLabels = json_encode(array_column($monthlyProd, 'month_label'));
 $goodSeries = json_encode(array_map('floatval', array_column($monthlyProd, 'total_good')));
 $scrapSeries = json_encode(array_map('floatval', array_column($monthlyProd, 'total_scrap')));
 
-$pageTitle = 'Dashboard Produksi & PPIC';
+$pageTitle = 'Dashboard Production Manager';
 $breadcrumbSection = 'Dashboard';
 $appSubTitle = 'Monitoring Lantai Pabrik & Real-Time Manufaktur';
 $notifCount = $spkPending;
@@ -258,13 +258,13 @@ include __DIR__ . '/../../includes/dashboard_header.php';
 <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
     <div>
         <div class="text-[12px] font-semibold text-gray-500 mb-1">
-            Dashboard &nbsp;/&nbsp; <span class="text-[#EE2726]">Dashboard Produksi &amp; PPIC</span>
+            Dashboard &nbsp;/&nbsp; <span class="text-[#EE2726]">Dashboard Production Manager</span>
         </div>
         <h1 class="text-2xl font-extrabold text-gray-900 tracking-tight">
-            Dashboard Produksi & PPIC
+            Dashboard Production Manager
         </h1>
         <p class="text-xs text-gray-500 mt-1">
-            Dashboard Operasional Produksi &amp; PPIC: Monitoring real-time aktivitas lantai produksi, utilitas mesin, dan progres batch manufaktur PT Mayora Indah Tbk
+            Dashboard Eksekusi Produksi: Monitoring real-time aktivitas lantai produksi, kesiapan mesin, dan progres batch manufaktur PT Mayora Indah Tbk
         </p>
     </div>
     

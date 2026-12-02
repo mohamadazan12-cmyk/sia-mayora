@@ -13,6 +13,226 @@ $user = currentUser();
 
 $activeTab = $_GET['tab'] ?? 'pending';
 
+/**
+ * Integrasi Keputusan QC ke Output Produksi, Batch FEFO, Move Ticket, Stok Gudang, & Jurnal HPP
+ */
+function applyQcDecisionToProduction(PDO $db, int $qcId, string $qcResult, string $findings, array $user): void {
+    $stmtQc = $db->prepare("SELECT * FROM qc_inspections WHERE id = :id");
+    $stmtQc->execute([':id' => $qcId]);
+    $qc = $stmtQc->fetch(PDO::FETCH_ASSOC);
+    if (!$qc || $qc['ref_type'] !== 'production' || empty($qc['ref_id'])) {
+        return;
+    }
+
+    $pdoId = (int)$qc['ref_id'];
+    $stmtPdo = $db->prepare("
+        SELECT pdo.*, i.name AS product_name, i.cost_price, u.name AS unit_name
+        FROM production_orders pdo
+        JOIN items i ON pdo.product_item_id = i.id
+        LEFT JOIN units u ON i.unit_id = u.id
+        WHERE pdo.id = :id
+    ");
+    $stmtPdo->execute([':id' => $pdoId]);
+    $pdo = $stmtPdo->fetch(PDO::FETCH_ASSOC);
+    if (!$pdo) {
+        return;
+    }
+
+    // Cari production_output yang terhubung dengan QC ini
+    $stmtOut = $db->prepare("SELECT * FROM production_outputs WHERE qc_inspection_id = :qcid ORDER BY id DESC LIMIT 1");
+    $stmtOut->execute([':qcid' => $qcId]);
+    $out = $stmtOut->fetch(PDO::FETCH_ASSOC);
+
+    if ($qcResult === 'pass') {
+        if ($out && $out['status'] !== 'passed') {
+            $qtyGood = (float)$out['qty_good'];
+            $db->prepare("UPDATE production_outputs SET status = 'passed', updated_at = NOW() WHERE id = :id")
+               ->execute([':id' => $out['id']]);
+
+            if (!empty($out['batch_number'])) {
+                $db->prepare("
+                    UPDATE product_batches
+                    SET status = 'passed', qc_inspection_id = :qcid, notes = CONCAT(COALESCE(notes, ''), ' | Rilis QC Pass')
+                    WHERE production_order_id = :pdo_id AND batch_number = :bnum
+                ")->execute([
+                    ':qcid'   => $qcId,
+                    ':pdo_id' => $pdoId,
+                    ':bnum'   => $out['batch_number'],
+                ]);
+            }
+
+            $db->prepare("
+                UPDATE move_tickets
+                SET status = 'received', received_by = :uid, updated_at = NOW()
+                WHERE production_order_id = :pdo_id AND status = 'in_transit'
+            ")->execute([
+                ':uid'    => $user['id'],
+                ':pdo_id' => $pdoId,
+            ]);
+
+            if ($qtyGood > 0) {
+                InventoryService::addStock(
+                    (int)$pdo['product_item_id'],
+                    (int)$out['warehouse_id'],
+                    $qtyGood,
+                    'production_output',
+                    (int)$out['id'],
+                    $pdo['po_number'],
+                    "Rilis QC {$qc['inspection_number']} - Batch {$out['batch_number']}",
+                    $user['id'],
+                    $db
+                );
+            }
+
+            $newActual = (float)$pdo['actual_qty'] + $qtyGood;
+            $newOrderStatus = ($newActual >= (float)$pdo['target_qty']) ? 'completed' : 'in_progress';
+            $db->prepare("
+                UPDATE production_orders
+                SET actual_qty = :act, status = :status,
+                    actual_end = IF(:status2 = 'completed', CURDATE(), actual_end),
+                    updated_at = NOW(), updated_by = :uid
+                WHERE id = :id
+            ")->execute([
+                ':act'     => $newActual,
+                ':status'  => $newOrderStatus,
+                ':status2' => $newOrderStatus,
+                ':uid'     => $user['id'],
+                ':id'      => $pdoId,
+            ]);
+
+            // Hitung biaya aktual HPP dari material_issues + production_costs (tanpa persentase acak)
+            $stmtMatCost = $db->prepare("SELECT COALESCE(SUM(total_cost), 0) FROM material_issues WHERE production_order_id = :id");
+            $stmtMatCost->execute([':id' => $pdoId]);
+            $issuedMatCost = (float)$stmtMatCost->fetchColumn();
+
+            $stmtOtherCost = $db->prepare("SELECT COALESCE(SUM(amount), 0) FROM production_costs WHERE production_order_id = :id");
+            $stmtOtherCost->execute([':id' => $pdoId]);
+            $otherProdCost = (float)$stmtOtherCost->fetchColumn();
+
+            $totalActualCost = $issuedMatCost + $otherProdCost;
+            if ($totalActualCost <= 0 && (float)$pdo['cost_price'] > 0 && $qtyGood > 0) {
+                $totalActualCost = round($qtyGood * (float)$pdo['cost_price'], 2);
+            }
+
+            // Pro-rate jika target > 0 dan rilis parsial
+            $batchJournalAmount = $totalActualCost;
+            $denom = max((float)$pdo['target_qty'], $newActual);
+            if ($denom > 0 && $qtyGood > 0 && $qtyGood < $denom && $totalActualCost > 0) {
+                $batchJournalAmount = round($totalActualCost * ($qtyGood / $denom), 2);
+            }
+
+            if ($batchJournalAmount > 0) {
+                $accFinished = JournalService::requireAccountIdByCode('1340', $db);
+                $accWip      = JournalService::requireAccountIdByCode(['1330', '5200', '5100'], $db);
+                JournalService::createEntry(
+                    date('Y-m-d'),
+                    'production_qc_release',
+                    (int)$out['id'],
+                    $qc['inspection_number'],
+                    "Rilis Barang Jadi QC {$qc['inspection_number']} - {$pdo['po_number']} ({$qtyGood} {$pdo['unit_name']})",
+                    [
+                        ['account_id' => $accFinished, 'description' => "Persediaan Barang Jadi {$pdo['product_name']} ({$out['batch_number']})", 'debit' => $batchJournalAmount, 'credit' => 0],
+                        ['account_id' => $accWip,      'description' => "Penyelesaian WIP SPK {$pdo['po_number']}", 'debit' => 0, 'credit' => $batchJournalAmount],
+                    ],
+                    $user['id'],
+                    true,
+                    $db
+                );
+            }
+
+            if (class_exists('NotificationService')) {
+                foreach (['gudang', 'ppic', 'finance'] as $targetRole) {
+                    NotificationService::create([
+                        'user_id'   => null,
+                        'role_code' => $targetRole,
+                        'title'     => "Batch Rilis QC Lolos: {$pdo['po_number']}",
+                        'message'   => "Batch {$out['batch_number']} ({$pdo['product_name']}) lolos QC ({$qc['inspection_number']}) dan resmi masuk stok gudang barang jadi.",
+                        'type'      => 'success',
+                        'category'  => 'qc',
+                        'link'      => "index.php?page=production/order_detail&id={$pdoId}",
+                        'ref_type'  => 'qc_release',
+                        'ref_id'    => $qcId,
+                    ]);
+                }
+            }
+        } elseif (!$out) {
+            $db->prepare("UPDATE production_orders SET status = 'waiting_qc', updated_at = NOW(), updated_by = :uid WHERE id = :id")
+               ->execute([':uid' => $user['id'], ':id' => $pdoId]);
+        }
+    } elseif ($qcResult === 'fail') {
+        if ($out && $out['status'] !== 'failed') {
+            $db->prepare("UPDATE production_outputs SET status = 'failed', updated_at = NOW() WHERE id = :id")
+               ->execute([':id' => $out['id']]);
+            if (!empty($out['batch_number'])) {
+                $db->prepare("UPDATE product_batches SET status = 'failed' WHERE production_order_id = :pdo_id AND batch_number = :bnum")
+                   ->execute([':pdo_id' => $pdoId, ':bnum' => $out['batch_number']]);
+            }
+            $db->prepare("UPDATE move_tickets SET status = 'rejected', updated_at = NOW() WHERE production_order_id = :pdo_id AND status = 'in_transit'")
+               ->execute([':pdo_id' => $pdoId]);
+
+            $qtyFail = (float)$out['qty_good'];
+            if ($qtyFail > 0) {
+                $db->prepare("
+                    INSERT INTO scrap_records (production_order_id, production_output_id, item_id, qty, reason, scrap_date, created_by, created_at)
+                    VALUES (:pdo_id, :out_id, :item_id, :qty, :reason, CURDATE(), :uid, NOW())
+                ")->execute([
+                    ':pdo_id'  => $pdoId,
+                    ':out_id'  => $out['id'],
+                    ':item_id' => $pdo['product_item_id'],
+                    ':qty'     => $qtyFail,
+                    ':reason'  => "Ditolak QC ({$qc['inspection_number']}): " . ($findings ?: 'Tidak memenuhi standar mutu'),
+                    ':uid'     => $user['id'],
+                ]);
+                $db->prepare("UPDATE production_orders SET scrap_qty = scrap_qty + :q WHERE id = :id")
+                   ->execute([':q' => $qtyFail, ':id' => $pdoId]);
+            }
+        }
+        $db->prepare("UPDATE production_orders SET status = 'rework', notes = CONCAT_WS(' | Ditolak QC: ', notes, :reason), updated_at = NOW(), updated_by = :uid WHERE id = :id")
+           ->execute([':reason' => $findings ?: 'Hasil uji QC ditolak', ':uid' => $user['id'], ':id' => $pdoId]);
+
+        if (class_exists('NotificationService')) {
+            NotificationService::create([
+                'user_id'   => null,
+                'role_code' => 'ppic',
+                'title'     => "Batch Ditolak QC: {$pdo['po_number']}",
+                'message'   => "Inspeksi {$qc['inspection_number']} menyatakan batch DITOLAK (Fail). Tindak lanjuti di lantai produksi.",
+                'type'      => 'danger',
+                'category'  => 'qc',
+                'link'      => "index.php?page=production/order_detail&id={$pdoId}",
+                'ref_type'  => 'qc_reject',
+                'ref_id'    => $qcId,
+            ]);
+        }
+    } elseif ($qcResult === 'conditional') {
+        if ($out) {
+            $db->prepare("UPDATE production_outputs SET status = 'rework', updated_at = NOW() WHERE id = :id")
+               ->execute([':id' => $out['id']]);
+            if (!empty($out['batch_number'])) {
+                $db->prepare("UPDATE product_batches SET status = 'rework' WHERE production_order_id = :pdo_id AND batch_number = :bnum")
+                   ->execute([':pdo_id' => $pdoId, ':bnum' => $out['batch_number']]);
+            }
+            $db->prepare("UPDATE move_tickets SET status = 'rejected', updated_at = NOW() WHERE production_order_id = :pdo_id AND status = 'in_transit'")
+               ->execute([':pdo_id' => $pdoId]);
+        }
+        $db->prepare("UPDATE production_orders SET status = 'rework', notes = CONCAT_WS(' | Rework QC: ', notes, :reason), updated_at = NOW(), updated_by = :uid WHERE id = :id")
+           ->execute([':reason' => $findings ?: 'Perlu pengerjaan ulang (rework)', ':uid' => $user['id'], ':id' => $pdoId]);
+
+        if (class_exists('NotificationService')) {
+            NotificationService::create([
+                'user_id'   => null,
+                'role_code' => 'ppic',
+                'title'     => "Batch Perlu Rework: {$pdo['po_number']}",
+                'message'   => "Inspeksi {$qc['inspection_number']} meminta REWORK sebelum batch dapat dirilis.",
+                'type'      => 'warning',
+                'category'  => 'qc',
+                'link'      => "index.php?page=production/order_detail&id={$pdoId}",
+                'ref_type'  => 'qc_rework',
+                'ref_id'    => $qcId,
+            ]);
+        }
+    }
+}
+
 // Handle POST: Create, Edit, Delete QC
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     requireCsrf();
@@ -44,6 +264,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new Exception("Inspeksi QC hanya dapat dilakukan pada SPK yang berstatus 'Sedang Berjalan' (in_progress), 'Menunggu QC' (waiting_qc), atau 'Perlu Rework' (rework). Status saat ini: " . $checkPdo['status']);
             }
 
+            $db->beginTransaction();
             $inspNumber = generateDocNumber('QC', 'qc_inspections', 'inspection_number');
 
             $stmtQc = $db->prepare("
@@ -63,27 +284,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':notes'   => $notes,
                 ':uid'     => $user['id'],
             ]);
-            $qcId = $db->lastInsertId();
+            $qcId = (int)$db->lastInsertId();
 
-            // Integrasi Workflow Produksi: Hasil QC memengaruhi status SPK
-            if ($qcResult === 'fail') {
-                $db->prepare("UPDATE production_orders SET status = 'rework', notes = CONCAT_WS(' | Cacat Mutu QC: ', notes, :reason), updated_at = NOW(), updated_by = :uid WHERE id = :id")->execute([
-                    ':reason' => $findings ?: 'Hasil uji QC ditolak/afkir',
-                    ':uid'    => $user['id'],
-                    ':id'     => $pdoId,
-                ]);
-            } elseif ($qcResult === 'conditional') {
-                $db->prepare("UPDATE production_orders SET status = 'rework', notes = CONCAT_WS(' | Rework QC: ', notes, :reason), updated_at = NOW(), updated_by = :uid WHERE id = :id")->execute([
-                    ':reason' => $findings ?: 'Perlu penyesuaian parameter mesin atau formulasi sebelum rilis',
-                    ':uid'    => $user['id'],
-                    ':id'     => $pdoId,
-                ]);
-            } elseif ($qcResult === 'pass') {
-                $db->prepare("UPDATE production_orders SET status = 'waiting_qc', updated_at = NOW(), updated_by = :uid WHERE id = :id")->execute([
-                    ':uid' => $user['id'],
-                    ':id'  => $pdoId,
-                ]);
-            }
+            // Integrasi Workflow Produksi: Hasil QC memengaruhi status SPK, Output, Batch, Move Ticket, Stok & Jurnal
+            applyQcDecisionToProduction($db, $qcId, $qcResult, $findings, $user);
 
             logAudit($user['id'], 'create', 'qc_inspections', $qcId, null, [
                 'inspection_number' => $inspNumber,
@@ -91,10 +295,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'result'            => $qcResult,
             ]);
 
+            $db->commit();
             setFlash('success', "Inspeksi QC {$inspNumber} berhasil dicatat dengan hasil: " . strtoupper($qcResult) . ".");
             header('Location: index.php?page=production/qc_inspections&tab=' . ($qcResult === 'pending' ? 'pending' : 'history'));
             exit;
         } catch (Exception $e) {
+            if ($db->inTransaction()) $db->rollBack();
             setFlash('error', 'Gagal mencatat inspeksi QC: ' . $e->getMessage());
             header('Location: index.php?page=production/qc_inspections&tab=' . $activeTab);
             exit;
@@ -121,6 +327,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new Exception('Data inspeksi QC tidak ditemukan.');
             }
 
+            $db->beginTransaction();
+
             $db->prepare("
                 UPDATE qc_inspections 
                 SET parameters = :params, result = :res, findings = :find, notes = :notes,
@@ -135,19 +343,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':id'     => $qcId,
             ]);
 
-            // Sinkronkan status SPK jika ref_type adalah production
+            // Sinkronkan status SPK, Output Karantina, Batch FEFO, Move Ticket, Stok Gudang, & Jurnal HPP
             if ($oldQc['ref_type'] === 'production' && !empty($oldQc['ref_id'])) {
-                if ($qcResult === 'fail' || $qcResult === 'conditional') {
-                    $db->prepare("UPDATE production_orders SET status = 'rework', updated_at = NOW(), updated_by = :uid WHERE id = :id")->execute([
-                        ':uid' => $user['id'],
-                        ':id'  => $oldQc['ref_id'],
-                    ]);
-                } elseif ($qcResult === 'pass') {
-                    $db->prepare("UPDATE production_orders SET status = 'waiting_qc', updated_at = NOW(), updated_by = :uid WHERE id = :id")->execute([
-                        ':uid' => $user['id'],
-                        ':id'  => $oldQc['ref_id'],
-                    ]);
-                }
+                applyQcDecisionToProduction($db, $qcId, $qcResult, $findings, $user);
             }
 
             logAudit($user['id'], 'update', 'qc_inspections', $qcId, $oldQc, [
@@ -155,10 +353,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'findings' => $findings,
             ]);
 
+            $db->commit();
             setFlash('success', "Inspeksi QC {$oldQc['inspection_number']} berhasil diperbarui.");
-            header('Location: index.php?page=production/qc_inspections&tab=' . $activeTab);
+            header('Location: index.php?page=production/qc_inspections&tab=' . ($qcResult === 'pending' ? 'pending' : 'history'));
             exit;
         } catch (Exception $e) {
+            if ($db->inTransaction()) $db->rollBack();
             setFlash('error', 'Gagal memperbarui QC: ' . $e->getMessage());
             header('Location: index.php?page=production/qc_inspections&tab=' . $activeTab);
             exit;
@@ -217,22 +417,25 @@ $perPage = 15;
 $where = ["qc.ref_type = 'production'"];
 $params = [];
 
-if ($activeTab === 'pending') {
-    $where[] = "qc.result = 'pending'";
-} elseif ($activeTab === 'in_process') {
-    $where[] = "pdo.status = 'in_progress'";
-} elseif ($activeTab === 'history') {
-    $where[] = "qc.result IN ('pass', 'fail', 'conditional')";
-}
-
-if ($search !== '') {
-    $where[] = '(qc.inspection_number LIKE :q OR pdo.po_number LIKE :q OR i.name LIKE :q OR qc.findings LIKE :q)';
-    $params[':q'] = "%{$search}%";
-}
-
 if ($result !== '') {
     $where[] = 'qc.result = :result';
     $params[':result'] = $result;
+} else {
+    if ($activeTab === 'pending') {
+        $where[] = "qc.result = 'pending'";
+    } elseif ($activeTab === 'in_process') {
+        $where[] = "pdo.status = 'in_progress'";
+    } elseif ($activeTab === 'history') {
+        $where[] = "qc.result IN ('pass', 'fail', 'conditional')";
+    }
+}
+
+if ($search !== '') {
+    $where[] = '(qc.inspection_number LIKE :q1 OR pdo.po_number LIKE :q2 OR i.name LIKE :q3 OR qc.findings LIKE :q4)';
+    $params[':q1'] = "%{$search}%";
+    $params[':q2'] = "%{$search}%";
+    $params[':q3'] = "%{$search}%";
+    $params[':q4'] = "%{$search}%";
 }
 
 $whereSql = implode(' AND ', $where);
@@ -344,7 +547,7 @@ include __DIR__ . '/../../includes/header.php';
         </button>
         <button type="button" class="btn btn-primary" onclick="openCreateQcModal();" style="background: #EE2726; border-color: #EE2726; font-size: 13px; font-weight: 700; display: inline-flex; align-items: center; gap: 6px;">
             <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
-            + Form Inspeksi Mutu Baru
+            Form Inspeksi Mutu Baru
         </button>
     </div>
 </div>
@@ -489,7 +692,7 @@ include __DIR__ . '/../../includes/header.php';
                                 </td>
                                 <td style="padding: 10px 14px;" class="text-center">
                                     <button type="button" class="btn btn-sm btn-primary" onclick="openCreateQcModal(<?= $ab['id'] ?>);" style="background: #EE2726; border-color: #EE2726; font-size: 11px; padding: 3px 10px; font-weight: 700;">
-                                        🧪 Uji In-Process
+                                        Uji In-Process
                                     </button>
                                 </td>
                             </tr>

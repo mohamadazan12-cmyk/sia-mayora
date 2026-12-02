@@ -192,15 +192,9 @@ if (!function_exists('isNavActive')) {
                 &bull; Retur &amp; Nota Kredit
             </a>
 
-            <div class="smenu nav-section-title">2. PRODUKSI & PPIC</div>
-            <a href="index.php?page=production/mps" class="nav-subitem <?= isNavActive($page, 'production/mps') ? 'active on' : '' ?>">
-                &bull; Jadwal Produksi (MPS)
-            </a>
-            <a href="index.php?page=production/mrp" class="nav-subitem <?= isNavActive($page, 'production/mrp') ? 'active on' : '' ?>">
-                &bull; Kebutuhan Material (MRP)
-            </a>
+            <div class="smenu nav-section-title">2. EKSEKUSI PRODUKSI</div>
             <a href="index.php?page=production/orders" class="nav-subitem <?= isNavActive($page, 'production/orders') ? 'active on' : '' ?>">
-                &bull; Rencana &amp; Perintah Produksi
+                &bull; Perintah Kerja Produksi (SPK)
             </a>
             <a href="index.php?page=production/material_requisitions" class="nav-subitem <?= isNavActive($page, 'production/material_requisitions') ? 'active on' : '' ?>">
                 &bull; Permintaan Bahan (MR)
@@ -295,9 +289,6 @@ if (!function_exists('isNavActive')) {
             <a href="index.php?page=master_data/warehouses" class="nav-subitem <?= isNavActive($page, 'master_data/warehouses') ? 'active on' : '' ?>">
                 &bull; Gudang &amp; Lokasi
             </a>
-            <a href="index.php?page=master_data/boms" class="nav-subitem <?= isNavActive($page, 'master_data/boms') ? 'active on' : '' ?>">
-                &bull; Resep / Formula BOM
-            </a>
             <a href="index.php?page=master_data/departments" class="nav-subitem <?= isNavActive($page, 'master_data/departments') ? 'active on' : '' ?>">
                 &bull; Departemen Kerja
             </a>
@@ -355,9 +346,6 @@ if (!function_exists('isNavActive')) {
             <a href="index.php?page=expenditure_procurement/payments" class="nav-subitem <?= isNavActive($page, 'expenditure_procurement/payments') ? 'active on' : '' ?>">
                 &bull; Pelunasan Pemasok
             </a>
-            <a href="index.php?page=production/mrp" class="nav-subitem <?= isNavActive($page, 'production/mrp') ? 'active on' : '' ?>">
-                &bull; Kebutuhan Material (MRP)
-            </a>
 
             <div class="smenu nav-section-title">DATA MASTER</div>
             <a href="index.php?page=master_data/suppliers" class="nav-subitem <?= isNavActive($page, 'master_data/suppliers') ? 'active on' : '' ?>">
@@ -374,18 +362,12 @@ if (!function_exists('isNavActive')) {
             </a>
 
         <!-- ============================================================== -->
-        <!-- SIDEBAR ROLE: PPIC / PERENCANA PRODUKSI -->
+        <!-- SIDEBAR ROLE: PRODUCTION MANAGER -->
         <!-- ============================================================== -->
         <?php elseif ($roleCode === 'ppic'): ?>
-            <div class="smenu nav-section-title">PRODUKSI & PPIC</div>
-            <a href="index.php?page=production/mps" class="nav-subitem <?= isNavActive($page, 'production/mps') ? 'active on' : '' ?>">
-                &bull; Jadwal Produksi (MPS)
-            </a>
-            <a href="index.php?page=production/mrp" class="nav-subitem <?= isNavActive($page, 'production/mrp') ? 'active on' : '' ?>">
-                &bull; Kebutuhan Material (MRP)
-            </a>
+            <div class="smenu nav-section-title">EKSEKUSI PRODUKSI</div>
             <a href="index.php?page=production/orders" class="nav-subitem <?= isNavActive($page, 'production/orders') ? 'active on' : '' ?>">
-                &bull; Perintah Produksi (SPK)
+                &bull; Perintah Kerja Produksi (SPK)
             </a>
             <a href="index.php?page=production/material_requisitions" class="nav-subitem <?= isNavActive($page, 'production/material_requisitions') ? 'active on' : '' ?>">
                 &bull; Permintaan Bahan (MR)
@@ -407,9 +389,6 @@ if (!function_exists('isNavActive')) {
             </a>
 
             <div class="smenu nav-section-title">DATA MASTER & STOK</div>
-            <a href="index.php?page=master_data/boms" class="nav-subitem <?= isNavActive($page, 'master_data/boms') ? 'active on' : '' ?>">
-                &bull; Resep / Formula BOM
-            </a>
             <a href="index.php?page=master_data/items" class="nav-subitem <?= isNavActive($page, 'master_data/items') ? 'active on' : '' ?>">
                 &bull; Data Barang &amp; Bahan
             </a>
@@ -529,9 +508,6 @@ if (!function_exists('isNavActive')) {
             </a>
 
             <div class="smenu nav-section-title">DATA REFERENSI</div>
-            <a href="index.php?page=master_data/boms" class="nav-subitem <?= isNavActive($page, 'master_data/boms') ? 'active on' : '' ?>">
-                &bull; Standar Formula BOM
-            </a>
             <a href="index.php?page=master_data/items" class="nav-subitem <?= isNavActive($page, 'master_data/items') ? 'active on' : '' ?>">
                 &bull; Spesifikasi Item
             </a>

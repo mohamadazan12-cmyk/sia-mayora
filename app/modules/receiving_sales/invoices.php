@@ -213,7 +213,7 @@ include __DIR__ . '/../../includes/header.php';
             <div class="pagination" style="display:flex; gap:5px;">
                 <?php for ($i = 1; $i <= $pagination['total_pages']; $i++): ?>
                     <a href="index.php?page=receiving_sales/invoices&p=<?= $i ?>&q=<?= urlencode($search) ?>&status=<?= urlencode($status) ?>"
-                       class="btn btn-sm <?= $i === $pagination['page'] ? 'btn-primary' : 'btn-secondary' ?>">
+                       class="btn btn-sm <?= $i === $pagination['current_page'] ? 'btn-primary' : 'btn-secondary' ?>">
                         <?= $i ?>
                     </a>
                 <?php endfor; ?>

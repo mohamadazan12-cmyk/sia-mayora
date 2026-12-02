@@ -469,4 +469,19 @@
             return msg;
         }
     });
+
+    // 7. Debounced Smart Search (auto-submit GET filter forms without losing cursor)
+    document.addEventListener('DOMContentLoaded', function () {
+        document.querySelectorAll('input[data-debounce-search], input.sia-smart-search').forEach(function (inp) {
+            var timer = null;
+            inp.addEventListener('input', function () {
+                var form = inp.closest('form');
+                if (!form || (form.method && form.method.toUpperCase() !== 'GET')) return;
+                if (timer) clearTimeout(timer);
+                timer = setTimeout(function () {
+                    form.submit();
+                }, 450);
+            });
+        });
+    });
 })();

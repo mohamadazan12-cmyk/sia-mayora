@@ -145,15 +145,15 @@ assertCondition(
     "Masih ada angka hardcoded HPP di order_detail.php"
 );
 assertCondition(
-    "Formula Biaya Standar Manufaktur Mayora (BBL 65%, BTKL 20%, BOP 15%)",
-    strpos($fileOrderDetail, '0.65') !== false && strpos($fileOrderDetail, '0.20') !== false && strpos($fileOrderDetail, '0.15') !== false,
-    "Formula proporsi standar Mayora tidak ditemukan"
+    "HPP SPK Menggunakan Biaya Aktual Material, Tenaga Kerja, & BOP (Bebas Hardcode 50000 / 65%-20%-15%)",
+    strpos($fileOrderDetail, 'material_issues') !== false && strpos($fileOrderDetail, 'production_costs') !== false && strpos($fileOrderDetail, '50000') === false,
+    "HPP SPK belum menggunakan biaya aktual atau masih ada fallback 50000"
 );
 assertCondition(
-    "Pencatatan Jurnal Produksi Menggunakan Akun 1340 & 5200 Dinamis",
+    "Pencatatan Jurnal Produksi Menggunakan Akun 1340 & 1330/5200 Dinamis",
     strpos($fileOrderDetail, "JournalService::requireAccountIdByCode('1340', \$db)") !== false &&
-    strpos($fileOrderDetail, "JournalService::requireAccountIdByCode(['5200', '5100', '1330'], \$db)") !== false,
-    "Jurnal produksi masih menggunakan fallback hardcoded"
+    strpos($fileOrderDetail, "JournalService::requireAccountIdByCode(['1330', '5200', '5100'], \$db)") !== false,
+    "Jurnal produksi belum menggunakan akun 1340 & 1330/5200 dinamis"
 );
 
 // 3.2 MRP Auto-PR Workflow Status

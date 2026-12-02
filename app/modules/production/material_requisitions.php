@@ -126,8 +126,10 @@ $where = ['1=1'];
 $params = [];
 
 if ($search !== '') {
-    $where[] = '(mr.requisition_number LIKE :q OR pdo.po_number LIKE :q OR i.name LIKE :q)';
-    $params[':q'] = "%$search%";
+    $where[] = '(mr.requisition_number LIKE :q1 OR pdo.po_number LIKE :q2 OR i.name LIKE :q3)';
+    $params[':q1'] = "%$search%";
+    $params[':q2'] = "%$search%";
+    $params[':q3'] = "%$search%";
 }
 if ($status !== '') {
     $where[] = 'mr.status = :status';
@@ -189,7 +191,7 @@ include __DIR__ . '/../../includes/header.php';
             <option value="">-- Semua Status MR --</option>
             <option value="draft" <?= $status === 'draft' ? 'selected' : '' ?>>Draft</option>
             <option value="submitted" <?= $status === 'submitted' ? 'selected' : '' ?>>Diajukan (Submitted)</option>
-            <option value="approved" <?= $status === 'approved' ? 'selected' : '' ?>>Disetujui PPIC</option>
+            <option value="approved" <?= $status === 'approved' ? 'selected' : '' ?>>Disetujui Production Manager</option>
             <option value="issued" <?= $status === 'issued' ? 'selected' : '' ?>>Dikeluarkan (Issued)</option>
             <option value="cancelled" <?= $status === 'cancelled' ? 'selected' : '' ?>>Dibatalkan</option>
         </select>

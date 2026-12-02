@@ -292,7 +292,8 @@ include __DIR__ . '/../../includes/header.php';
                     <div class="col-md-6">
                         <div class="form-group">
                             <label class="form-label required">Nominal Pembayaran (Rp)</label>
-                            <input type="text" name="amount" class="form-control text-right" style="font-size: 15px; font-weight: 600;" value="<?= formatNumber($selectedInvoice['balance']) ?>" required>
+                            <?php $postedAmtVal = isset($_POST['amount']) ? trim((string)$_POST['amount']) : formatNumber($selectedInvoice['balance']); ?>
+                            <input type="text" name="amount" class="form-control text-right" style="font-size: 15px; font-weight: 600;" value="<?= e($postedAmtVal) ?>" required inputmode="decimal" placeholder="Contoh: 1500000 atau 1.500.000">
                             <div class="form-text">Boleh dibayar sebagian atau lunas (Maksimum: <?= formatRupiah($selectedInvoice['balance']) ?>)</div>
                         </div>
                     </div>

@@ -15,7 +15,7 @@ $activeTab = $_GET['tab'] ?? 'input';
 $selectedPdoId = (int)($_GET['pdo_id'] ?? ($_POST['production_order_id'] ?? 0));
 $selectedPdo = null;
 
-// Ambil SPK yang sedang berjalan (In Progress atau Waiting QC)
+// Ambil SPK yang sedang berjalan (Approved, Waiting Material, In Progress, Waiting QC, atau Rework)
 $runningOrders = $db->query("
     SELECT pdo.*, i.name AS product_name, i.code AS product_code, u.name AS unit_name,
            b.code AS bom_code, wm.name AS wh_mat_name, wo.name AS wh_out_name
@@ -25,8 +25,8 @@ $runningOrders = $db->query("
     LEFT JOIN boms b ON pdo.bom_id = b.id
     JOIN warehouses wm ON pdo.warehouse_material_id = wm.id
     JOIN warehouses wo ON pdo.warehouse_output_id = wo.id
-    WHERE pdo.status IN ('in_progress', 'waiting_qc', 'approved')
-    ORDER BY CASE WHEN pdo.status = 'in_progress' THEN 1 ELSE 2 END, pdo.id DESC
+    WHERE pdo.status IN ('in_progress', 'waiting_qc', 'approved', 'waiting_material', 'rework')
+    ORDER BY CASE WHEN pdo.status IN ('in_progress', 'rework') THEN 1 ELSE 2 END, pdo.id DESC
 ")->fetchAll();
 
 if ($selectedPdoId <= 0 && !empty($runningOrders)) {
@@ -57,55 +57,126 @@ $errors = [];
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_realization'])) {
     requireCsrf();
 
-    $pdoId       = (int)($_POST['production_order_id'] ?? 0);
-    $outputDate  = trim($_POST['output_date'] ?? date('Y-m-d'));
-    $shift       = trim($_POST['shift'] ?? 'Shift 1 (07:00 - 15:00)');
-    $machineName = trim($_POST['machine_name'] ?? '');
-    $qtyGood     = parseDecimal($_POST['qty_good'] ?? 0);
-    $qtyScrap    = parseDecimal($_POST['qty_scrap'] ?? 0);
-    $defectCat   = trim($_POST['defect_category'] ?? 'Gosong / Suhu Oven');
-    $defectNotes = trim($_POST['defect_notes'] ?? '');
-    $disposition = trim($_POST['scrap_disposition'] ?? 'Daur Ulang Pakan Ternak');
-    $binLocation = trim($_POST['bin_location'] ?? 'Rak A-04');
-    $batchNumber = trim($_POST['batch_number'] ?? '');
-    $expiryDate  = trim($_POST['expiry_date'] ?? date('Y-m-d', strtotime('+1 year')));
+    $pdoId        = (int)($_POST['production_order_id'] ?? 0);
+    $outputDate   = trim($_POST['output_date'] ?? date('Y-m-d'));
+    $shift        = trim($_POST['shift'] ?? 'Shift 1 (07:00 - 15:00)');
+    $machineId    = (int)($_POST['machine_id'] ?? 0);
+    $machineName  = trim($_POST['machine_name'] ?? '');
+    $laborHours   = parseDecimal($_POST['labor_hours'] ?? 0);
+    $machineHours = parseDecimal($_POST['machine_hours'] ?? 0);
+    $qtyGood      = parseDecimal($_POST['qty_good'] ?? 0);
+    $qtyRework    = parseDecimal($_POST['qty_rework'] ?? 0);
+    $qtyScrap     = parseDecimal($_POST['qty_scrap'] ?? 0);
+    $defectCat    = trim($_POST['defect_category'] ?? 'Gosong / Suhu Oven');
+    $defectNotes  = trim($_POST['defect_notes'] ?? '');
+    $disposition  = trim($_POST['scrap_disposition'] ?? 'Daur Ulang Pakan Ternak');
+    $binLocation  = trim($_POST['bin_location'] ?? 'Rak Karantina QC');
+    $batchNumber  = trim($_POST['batch_number'] ?? '');
+    $expiryDate   = trim($_POST['expiry_date'] ?? date('Y-m-d', strtotime('+1 year')));
 
-    if (!$selectedPdo || $selectedPdo['id'] != $pdoId) {
+    if (!$selectedPdo || (int)$selectedPdo['id'] !== $pdoId) {
         $errors[] = 'Data Perintah Produksi tidak valid.';
     }
-    if ($qtyGood <= 0 && $qtyScrap <= 0) {
-        $errors[] = 'Kuantitas produk lolos standar (good) atau scrap harus lebih dari 0.';
+    if ($qtyGood <= 0 && $qtyRework <= 0 && $qtyScrap <= 0) {
+        $errors[] = 'Kuantitas hasil produksi (Good, Rework, atau Scrap) harus lebih dari 0.';
+    }
+    if ($laborHours < 0 || $machineHours < 0) {
+        $errors[] = 'Jam tenaga kerja dan jam mesin tidak boleh bernilai negatif.';
+    }
+
+    // Lookup mesin jika dipilih via machine_id atau machine_name
+    $machineRow = null;
+    if ($machineId > 0) {
+        $stmtM = $db->prepare("SELECT * FROM machines WHERE id = :id");
+        $stmtM->execute([':id' => $machineId]);
+        $machineRow = $stmtM->fetch(PDO::FETCH_ASSOC);
+    } elseif ($machineName !== '') {
+        $stmtM = $db->prepare("SELECT * FROM machines WHERE name = :name LIMIT 1");
+        $stmtM->execute([':name' => $machineName]);
+        $machineRow = $stmtM->fetch(PDO::FETCH_ASSOC);
+        if ($machineRow) {
+            $machineId = (int)$machineRow['id'];
+        }
+    }
+    if ($machineRow && in_array($machineRow['status'], ['maintenance', 'offline'], true)) {
+        $errors[] = "Mesin {$machineRow['name']} berstatus '{$machineRow['status']}' dan tidak boleh digunakan.";
+    }
+    if ($machineRow && $machineName === '') {
+        $machineName = $machineRow['name'];
     }
 
     if (empty($errors)) {
         $db->beginTransaction();
         try {
-            // 1. Simpan ke production_outputs
-            $stmtOut = $db->prepare("
-                INSERT INTO production_outputs 
-                (production_order_id, output_date, qty_good, qty_scrap, qc_inspection_id, warehouse_id, notes, status, created_by, created_at)
-                VALUES 
-                (:pdo_id, :odate, :good, :scrap, NULL, :wh_id, :notes, 'passed', :uid, NOW())
-            ");
-            $outNotes = "Shift: {$shift} | Mesin: {$machineName} | Lokasi: {$binLocation}";
-            $stmtOut->execute([
-                ':pdo_id' => $pdoId,
-                ':odate'  => $outputDate,
-                ':good'   => $qtyGood,
-                ':scrap'  => $qtyScrap,
-                ':wh_id'  => $selectedPdo['warehouse_output_id'],
-                ':notes'  => $outNotes,
-                ':uid'    => $user['id'],
-            ]);
-            $outputId = $db->lastInsertId();
+            if (empty($batchNumber)) {
+                $batchNumber = sprintf('BATCH-FG-%s-%s-%03d', date('Ymd'), $pdoId, random_int(100, 999));
+            }
 
-            // 2. Jika ada scrap, catat ke scrap_records
+            // Cegah duplikasi batch pada double submit
+            $stmtDupBatch = $db->prepare("SELECT id FROM production_outputs WHERE production_order_id = :pdo_id AND batch_number = :bnum LIMIT 1");
+            $stmtDupBatch->execute([':pdo_id' => $pdoId, ':bnum' => $batchNumber]);
+            if ($stmtDupBatch->fetchColumn()) {
+                throw new Exception("Batch {$batchNumber} untuk SPK {$selectedPdo['po_number']} sudah tercatat sebelumnya.");
+            }
+
+            // 1. Buat antrean QC otomatis (Pending QC) jika ada hasil good/rework
+            $qcId = null;
+            if ($qtyGood > 0 || $qtyRework > 0) {
+                $inspNumber = generateDocNumber('QC', 'qc_inspections', 'inspection_number');
+                $stmtQc = $db->prepare("
+                    INSERT INTO qc_inspections
+                    (inspection_number, ref_type, ref_id, inspection_date, inspector_id, parameters, result, findings, notes, created_by, created_at)
+                    VALUES
+                    (:inum, 'production', :pdo_id, :idate, :ins_id, :params, 'pending', :find, :notes, :uid, NOW())
+                ");
+                $stmtQc->execute([
+                    ':inum'   => $inspNumber,
+                    ':pdo_id' => $pdoId,
+                    ':idate'  => $outputDate,
+                    ':ins_id' => $user['id'],
+                    ':params' => "Batch: {$batchNumber} | Kondisi Kemasan, Berat Netto, Suhu, Visual, Tgl Kedaluwarsa ({$expiryDate})",
+                    ':find'   => 'Menunggu Pemeriksaan Lab QC (Karantina)',
+                    ':notes'  => "Realisasi {$selectedPdo['po_number']} ({$shift}) - Good: {$qtyGood}, Rework: {$qtyRework}, Scrap: {$qtyScrap}",
+                    ':uid'    => $user['id'],
+                ]);
+                $qcId = (int)$db->lastInsertId();
+            }
+
+            // 2. Simpan ke production_outputs dengan status pending_qc (BELUM masuk stok tersedia!)
+            $outStatus = ($qtyGood > 0 || $qtyRework > 0) ? 'pending_qc' : 'failed';
+            $stmtOut = $db->prepare("
+                INSERT INTO production_outputs
+                (production_order_id, batch_number, expiry_date, output_date, qty_good, qty_rework, qty_scrap, labor_hours, machine_hours, qc_inspection_id, warehouse_id, machine_id, notes, status, created_by, created_at)
+                VALUES
+                (:pdo_id, :bnum, :edate, :odate, :good, :rework, :scrap, :lhrs, :mhrs, :qcid, :wh_id, :mach_id, :notes, :status, :uid, NOW())
+            ");
+            $outNotes = "Shift: {$shift} | Mesin: {$machineName} | Lokasi: {$binLocation} | Batch: {$batchNumber}";
+            $stmtOut->execute([
+                ':pdo_id'  => $pdoId,
+                ':bnum'    => $batchNumber,
+                ':edate'   => $expiryDate,
+                ':odate'   => $outputDate,
+                ':good'    => $qtyGood,
+                ':rework'  => $qtyRework,
+                ':scrap'   => $qtyScrap,
+                ':lhrs'    => $laborHours,
+                ':mhrs'    => $machineHours,
+                ':qcid'    => $qcId,
+                ':wh_id'   => $selectedPdo['warehouse_output_id'],
+                ':mach_id' => $machineId > 0 ? $machineId : null,
+                ':notes'   => $outNotes,
+                ':status'  => $outStatus,
+                ':uid'     => $user['id'],
+            ]);
+            $outputId = (int)$db->lastInsertId();
+
+            // 3. Jika ada scrap, catat ke scrap_records
             if ($qtyScrap > 0) {
-                $fullScrapReason = "[Kategori: {$defectCat}] [Disposisi: {$disposition}] " . ($defectNotes !== '' ? $defectNotes : 'Produk cacat mesin');
+                $fullScrapReason = "[Kategori: {$defectCat}] [Disposisi: {$disposition}] " . ($defectNotes !== '' ? $defectNotes : 'Produk cacat produksi');
                 $stmtScrap = $db->prepare("
-                    INSERT INTO scrap_records 
+                    INSERT INTO scrap_records
                     (production_order_id, production_output_id, item_id, qty, reason, scrap_date, created_by, created_at)
-                    VALUES 
+                    VALUES
                     (:pdo_id, :out_id, :item_id, :qty, :reason, :sdate, :uid, NOW())
                 ");
                 $stmtScrap->execute([
@@ -119,126 +190,136 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_realization'])
                 ]);
             }
 
-            // 3. Tambah stok barang jadi secara atomik
+            // 4. Bentuk Batch Karantina (mfg_date = tanggal produksi, status = 'quarantine') & Move Ticket in_transit
             if ($qtyGood > 0) {
-                InventoryService::addStock(
-                    $selectedPdo['product_item_id'],
-                    $selectedPdo['warehouse_output_id'],
-                    $qtyGood,
-                    'production_output',
-                    $outputId,
-                    $selectedPdo['po_number'],
-                    "Realisasi output selesai SPK {$selectedPdo['po_number']} ({$shift})",
-                    $user['id'],
-                    $db
-                );
-
-                // Buat Batch FEFO
-                if (empty($batchNumber)) {
-                    $batchNumber = sprintf('BATCH-FG-%s-%s', date('Ymd'), str_pad((string)$outputId, 3, '0', STR_PAD_LEFT));
-                }
-
                 $stmtBatch = $db->prepare("
-                    INSERT INTO product_batches 
-                    (batch_number, item_id, warehouse_id, production_order_id, initial_qty, current_qty, production_date, expiry_date, status, created_at)
-                    VALUES 
-                    (:bnum, :item_id, :wh_id, :pdo_id, :init_qty, :cur_qty, :pdate, :edate, 'active', NOW())
-                    ON DUPLICATE KEY UPDATE current_qty = current_qty + :cur_qty_upd, updated_at = NOW()
+                    INSERT INTO product_batches
+                    (batch_number, item_id, warehouse_id, production_order_id, qc_inspection_id, initial_qty, current_qty, mfg_date, expiry_date, status, notes, created_at)
+                    VALUES
+                    (:bnum, :item_id, :wh_id, :pdo_id, :qcid, :init_qty, :cur_qty, :mdate, :edate, 'quarantine', :notes, NOW())
                 ");
                 $stmtBatch->execute([
-                    ':bnum'         => $batchNumber,
-                    ':item_id'      => $selectedPdo['product_item_id'],
-                    ':wh_id'        => $selectedPdo['warehouse_output_id'],
-                    ':pdo_id'       => $pdoId,
-                    ':init_qty'     => $qtyGood,
-                    ':cur_qty'      => $qtyGood,
-                    ':pdate'        => $outputDate,
-                    ':edate'        => $expiryDate,
-                    ':cur_qty_upd'  => $qtyGood,
+                    ':bnum'     => $batchNumber,
+                    ':item_id'  => $selectedPdo['product_item_id'],
+                    ':wh_id'    => $selectedPdo['warehouse_output_id'],
+                    ':pdo_id'   => $pdoId,
+                    ':qcid'     => $qcId,
+                    ':init_qty' => $qtyGood,
+                    ':cur_qty'  => $qtyGood,
+                    ':mdate'    => $outputDate,
+                    ':edate'    => $expiryDate,
+                    ':notes'    => "Karantina Menunggu QC - {$selectedPdo['po_number']}",
                 ]);
 
-                // Buat Move Ticket Serah Terima Barang Jadi
                 $moveTicketNum = generateDocNumber('MT', 'move_tickets', 'ticket_number');
                 $stmtMt = $db->prepare("
-                    INSERT INTO move_tickets 
-                    (ticket_number, production_order_id, from_station, to_station, qty_moved, moved_by, moved_at, status, notes, created_at)
-                    VALUES 
-                    (:tnum, :pdo_id, 'Lantai Manufaktur / Packing', 'Gudang Barang Jadi (WH-FG-01)', :qty, :uid, NOW(), 'transferred', :notes, NOW())
+                    INSERT INTO move_tickets
+                    (ticket_number, production_order_id, from_station, to_station, move_date, qty_moved, status, transferred_by, notes, created_at)
+                    VALUES
+                    (:tnum, :pdo_id, 'Lantai Manufaktur / Packing', :to_st, NOW(), :qty, 'in_transit', :uid, :notes, NOW())
                 ");
                 $stmtMt->execute([
                     ':tnum'   => $moveTicketNum,
                     ':pdo_id' => $pdoId,
+                    ':to_st'  => $selectedPdo['wh_out_name'] . ' (Karantina QC)',
                     ':qty'    => $qtyGood,
                     ':uid'    => $user['id'],
-                    ':notes'  => "Batch: {$batchNumber} | Lokasi Rak: {$binLocation}",
+                    ':notes'  => "Batch: {$batchNumber} | Lokasi: {$binLocation} | Menunggu Rilis QC",
                 ]);
             }
 
-            // 4. Update akumulasi actual_qty & scrap_qty di production_orders
-            $newActual = (float)$selectedPdo['actual_qty'] + $qtyGood;
-            $newScrap  = (float)$selectedPdo['scrap_qty'] + $qtyScrap;
-            $newStatus = ($newActual >= (float)$selectedPdo['target_qty']) ? 'completed' : 'in_progress';
+            // 5. Catat aktivitas mesin & biaya aktual tenaga kerja / BOP mesin (tanpa angka persentase acak)
+            if ($machineId > 0 && $machineHours > 0) {
+                $durMin = (int)round($machineHours * 60);
+                $stmtMl = $db->prepare("
+                    INSERT INTO machine_logs (production_order_id, machine_id, machine_name, start_time, end_time, duration_minutes, operator, notes, created_by, created_at)
+                    VALUES (:pdo_id, :mid, :mname, NOW(), DATE_ADD(NOW(), INTERVAL :dur MINUTE), :dur2, :op, :notes, :uid, NOW())
+                ");
+                $stmtMl->execute([
+                    ':pdo_id' => $pdoId,
+                    ':mid'    => $machineId,
+                    ':mname'  => $machineName,
+                    ':dur'    => $durMin,
+                    ':dur2'   => $durMin,
+                    ':op'     => $user['full_name'],
+                    ':notes'  => "Realisasi batch {$batchNumber} ({$shift})",
+                    ':uid'    => $user['id'],
+                ]);
 
-            $stmtUpdPdo = $db->prepare("
-                UPDATE production_orders 
-                SET actual_qty = :act, scrap_qty = :scrap, status = :status, actual_end = IF(:status = 'completed', CURDATE(), actual_end),
+                $machRate = $machineRow ? (float)$machineRow['hourly_rate'] : 0.0;
+                if ($machRate > 0) {
+                    $bopAmount = round($machineHours * $machRate, 2);
+                    $db->prepare("
+                        INSERT INTO production_costs (production_order_id, cost_type, description, amount, notes, created_by, created_at)
+                        VALUES (:pdo_id, 'overhead', :desc, :amt, :notes, :uid, NOW())
+                    ")->execute([
+                        ':pdo_id' => $pdoId,
+                        ':desc'   => "Biaya Mesin {$machineName} ({$machineHours} jam @ Rp " . number_format($machRate, 0, ',', '.') . ")",
+                        ':amt'    => $bopAmount,
+                        ':notes'  => "Batch {$batchNumber}",
+                        ':uid'    => $user['id'],
+                    ]);
+                }
+            }
+
+            if ($laborHours > 0) {
+                $laborHourlyRate = 35000.00; // Tarif upah standar tenaga kerja pabrik per jam
+                $laborAmount = round($laborHours * $laborHourlyRate, 2);
+                $db->prepare("
+                    INSERT INTO production_costs (production_order_id, cost_type, description, amount, notes, created_by, created_at)
+                    VALUES (:pdo_id, 'labor', :desc, :amt, :notes, :uid, NOW())
+                ")->execute([
+                    ':pdo_id' => $pdoId,
+                    ':desc'   => "Biaya Tenaga Kerja Langsung ({$laborHours} jam @ Rp " . number_format($laborHourlyRate, 0, ',', '.') . ")",
+                    ':amt'    => $laborAmount,
+                    ':notes'  => "Batch {$batchNumber}",
+                    ':uid'    => $user['id'],
+                ]);
+            }
+
+            // 6. Update status SPK menjadi waiting_qc (actual_qty bertambah setelah QC meloloskan barang jadi)
+            $newScrap = (float)$selectedPdo['scrap_qty'] + $qtyScrap;
+            $newOrderStatus = ($qtyGood > 0 || $qtyRework > 0) ? 'waiting_qc' : $selectedPdo['status'];
+            $db->prepare("
+                UPDATE production_orders
+                SET scrap_qty = :scrap, status = :status, actual_start = COALESCE(actual_start, :ostart),
                     updated_at = NOW(), updated_by = :uid
                 WHERE id = :id
-            ");
-            $stmtUpdPdo->execute([
-                ':act'    => $newActual,
+            ")->execute([
                 ':scrap'  => $newScrap,
-                ':status' => $newStatus,
+                ':status' => $newOrderStatus,
+                ':ostart' => $outputDate,
                 ':uid'    => $user['id'],
                 ':id'     => $pdoId,
             ]);
 
-            // 5. Jurnal Akuntansi Double-Entry Manufaktur
-            $unitCost = (float)($selectedPdo['cost_price'] > 0 ? $selectedPdo['cost_price'] : 34850);
-            $totalGoodCost  = $qtyGood * $unitCost;
-            $totalScrapCost = $qtyScrap * $unitCost;
-
-            if ($totalGoodCost > 0) {
-                JournalService::recordEntry(
-                    'production_order',
-                    $pdoId,
-                    $selectedPdo['po_number'],
-                    $outputDate,
-                    "Penyelesaian output barang jadi SPK {$selectedPdo['po_number']} ({$qtyGood} {$selectedPdo['unit_name']})",
-                    [
-                        ['account_code' => '1-1330', 'debit' => $totalGoodCost, 'credit' => 0, 'desc' => 'Persediaan Barang Jadi (Finished Goods)'],
-                        ['account_code' => '1-1320', 'debit' => 0, 'credit' => $totalGoodCost, 'desc' => 'Barang Dalam Proses (WIP) Selesai'],
-                    ],
-                    $user['id'],
-                    $db
-                );
-            }
-
-            if ($totalScrapCost > 0) {
-                JournalService::recordEntry(
-                    'scrap_loss',
-                    $outputId,
-                    $selectedPdo['po_number'],
-                    $outputDate,
-                    "Beban produk rusak/scrap SPK {$selectedPdo['po_number']} ({$qtyScrap} unit)",
-                    [
-                        ['account_code' => '5-5300', 'debit' => $totalScrapCost, 'credit' => 0, 'desc' => 'Beban Kerugian Produk Rusak / Afkir (Scrap Expense)'],
-                        ['account_code' => '1-1320', 'debit' => 0, 'credit' => $totalScrapCost, 'desc' => 'Barang Dalam Proses (WIP) Cacat'],
-                    ],
-                    $user['id'],
-                    $db
-                );
+            // 7. Kirim notifikasi ke QC untuk pemeriksaan batch
+            if ($qcId && class_exists('NotificationService')) {
+                NotificationService::create([
+                    'user_id'   => null,
+                    'role_code' => 'qc',
+                    'title'     => "Antrean QC Baru: {$selectedPdo['po_number']}",
+                    'message'   => "Batch {$batchNumber} ({$selectedPdo['product_name']}) sebanyak " . formatNumber($qtyGood, 2) . " {$selectedPdo['unit_name']} menunggu inspeksi QC sebelum rilis ke Gudang Barang Jadi.",
+                    'type'      => 'warning',
+                    'category'  => 'qc',
+                    'link'      => 'index.php?page=production/qc_inspections&tab=pending',
+                    'ref_type'  => 'qc_inspection',
+                    'ref_id'    => $qcId,
+                ]);
             }
 
             logAudit($user['id'], 'output_realization', 'production_orders', $pdoId, null, [
-                'good'     => $qtyGood,
-                'scrap'    => $qtyScrap,
-                'batch'    => $batchNumber,
-                'status'   => $newStatus,
+                'output_id' => $outputId,
+                'qc_id'     => $qcId,
+                'good'      => $qtyGood,
+                'rework'    => $qtyRework,
+                'scrap'     => $qtyScrap,
+                'batch'     => $batchNumber,
+                'status'    => $outStatus,
             ]);
 
             $db->commit();
-            setFlash('success', "Data realisasi produksi {$selectedPdo['po_number']} berhasil dicatat! Lolos Standar: " . number_format($qtyGood) . " {$selectedPdo['unit_name']}, Scrap: " . number_format($qtyScrap) . ". Batch: {$batchNumber}.");
+            setFlash('success', "Realisasi produksi {$selectedPdo['po_number']} (Batch: {$batchNumber}) berhasil dicatat ke karantina Menunggu QC. Barang jadi akan masuk stok tersedia setelah dinyatakan LOLOS oleh QC.");
             header('Location: index.php?page=production/outputs&tab=good');
             exit;
         } catch (Exception $e) {
@@ -484,6 +565,32 @@ include __DIR__ . '/../../includes/header.php';
                             </div>
                         </div>
                     </div>
+                    <div class="form-row" style="margin-top:8px;">
+                        <div class="col-md-3">
+                            <div class="form-group">
+                                <label class="form-label" style="font-size: 12px; font-weight: 600;">Jam Tenaga Kerja (BTKL)</label>
+                                <input type="number" name="labor_hours" class="form-control" value="8" min="0" step="0.5" placeholder="Contoh: 8">
+                            </div>
+                        </div>
+                        <div class="col-md-3">
+                            <div class="form-group">
+                                <label class="form-label" style="font-size: 12px; font-weight: 600;">Jam Penggunaan Mesin (BOP)</label>
+                                <input type="number" name="machine_hours" class="form-control" value="6" min="0" step="0.5" placeholder="Contoh: 6">
+                            </div>
+                        </div>
+                        <div class="col-md-3">
+                            <div class="form-group">
+                                <label class="form-label" style="font-size: 12px; font-weight: 600;">Kuantitas Rework</label>
+                                <input type="number" name="qty_rework" class="form-control" value="0" min="0" step="any">
+                            </div>
+                        </div>
+                        <div class="col-md-3">
+                            <div class="form-group">
+                                <label class="form-label" style="font-size: 12px; font-weight: 600;">Status Batch Awal</label>
+                                <input type="text" class="form-control" value="KARANTINA / MENUNGGU QC" readonly style="background:#fffbeb; color:#92400e; font-weight:700; font-size:12px;">
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -508,7 +615,7 @@ include __DIR__ . '/../../includes/header.php';
                                         <?= e($selectedPdo['unit_name']) ?>
                                     </span>
                                 </div>
-                                <div style="font-size: 11px; color: #64748b; margin-top: 4px;">Produk jadi siap serah terima ke gudang utama</div>
+                                <div style="font-size: 11px; color: #64748b; margin-top: 4px;">Masuk karantina (Menunggu QC) sebelum tersedia untuk dijual</div>
                             </div>
                         </div>
                         <div class="col-md-6">

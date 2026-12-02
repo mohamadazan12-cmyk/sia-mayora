@@ -43,7 +43,7 @@ class JournalService {
             // Generate entry number
             $yearMonth = date('Ym', strtotime($entryDate));
             $prefix = 'JV-' . $yearMonth;
-            $stmtLast = $pdo->prepare('SELECT entry_number FROM journal_entries WHERE entry_number LIKE :pfx ORDER BY id DESC LIMIT 1');
+            $stmtLast = $pdo->prepare("SELECT entry_number FROM journal_entries WHERE entry_number LIKE :pfx ORDER BY CAST(SUBSTRING_INDEX(entry_number, '-', -1) AS UNSIGNED) DESC LIMIT 1");
             $stmtLast->execute([':pfx' => $prefix . '-%']);
             $lastNum = $stmtLast->fetchColumn();
             $seq = 1;

@@ -55,7 +55,8 @@ $whereSql = implode(' AND ', $where);
 $countStmt = $db->prepare("SELECT COUNT(*) 
     FROM product_batches pb 
     JOIN items i ON pb.item_id = i.id 
-    JOIN item_categories c ON i.category_id = c.id 
+    LEFT JOIN item_categories c ON i.category_id = c.id 
+    LEFT JOIN units u ON i.unit_id = u.id
     WHERE $whereSql");
 $countStmt->execute($params);
 $totalRows = (int)$countStmt->fetchColumn();
@@ -67,8 +68,8 @@ $stmt = $db->prepare("SELECT pb.*, i.name as item_name, i.code as item_code, u.c
     s.name as supplier_name, pdo.po_number as production_po_number
     FROM product_batches pb 
     JOIN items i ON pb.item_id = i.id 
-    JOIN item_categories c ON i.category_id = c.id 
-    JOIN units u ON i.unit_id = u.id 
+    LEFT JOIN item_categories c ON i.category_id = c.id 
+    LEFT JOIN units u ON i.unit_id = u.id 
     LEFT JOIN warehouses w ON pb.warehouse_id = w.id 
     LEFT JOIN suppliers s ON pb.supplier_id = s.id 
     LEFT JOIN production_orders pdo ON pb.production_order_id = pdo.id 
@@ -156,8 +157,20 @@ include __DIR__ . '/../../includes/header.php';
             </select>
         </div>
 
+        <div>
+            <select name="status" onchange="this.form.submit()" style="padding: 7px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px;">
+                <option value="">Semua Status Batch</option>
+                <option value="passed" <?= $filterStatus === 'passed' ? 'selected' : '' ?>>Lolos QC (Passed)</option>
+                <option value="quarantine" <?= $filterStatus === 'quarantine' ? 'selected' : '' ?>>Karantina (Quarantine)</option>
+                <option value="rework" <?= $filterStatus === 'rework' ? 'selected' : '' ?>>Rework</option>
+                <option value="failed" <?= $filterStatus === 'failed' ? 'selected' : '' ?>>Ditolak (Failed)</option>
+                <option value="scrap" <?= $filterStatus === 'scrap' ? 'selected' : '' ?>>Scrap</option>
+                <option value="expired" <?= $filterStatus === 'expired' ? 'selected' : '' ?>>Kedaluwarsa (Expired)</option>
+            </select>
+        </div>
+
         <button type="submit" class="btn btn-secondary btn-sm" style="padding: 7px 14px; border-radius: 6px;">Filter</button>
-        <?php if ($search !== '' || $filterType !== '' || $filterExpiry !== ''): ?>
+        <?php if ($search !== '' || $filterType !== '' || $filterExpiry !== '' || $filterStatus !== ''): ?>
             <a href="index.php?page=inventory/batches" class="btn btn-sm btn-secondary" style="padding: 7px 14px; border-radius: 6px; text-decoration: none;">Reset</a>
         <?php endif; ?>
 
@@ -251,7 +264,7 @@ include __DIR__ . '/../../includes/header.php';
         </table>
     </div>
     <div class="card-footer" style="padding: 12px 16px; border-top: 1px solid #e2e8f0; background: #f8fafc;">
-        <?= renderPagination($pagination, 'index.php?page=inventory/batches&q=' . urlencode($search) . '&type=' . urlencode($filterType) . '&expiry=' . urlencode($filterExpiry)) ?>
+        <?= renderPagination($pagination, 'index.php?page=inventory/batches&q=' . urlencode($search) . '&type=' . urlencode($filterType) . '&expiry=' . urlencode($filterExpiry) . '&status=' . urlencode($filterStatus)) ?>
     </div>
 </div>
 

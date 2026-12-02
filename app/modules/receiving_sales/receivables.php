@@ -268,8 +268,8 @@ include __DIR__ . '/../../includes/header.php';
 </div>
 
 <!-- Modals for Reminders outside table -->
-<?php if (!empty($receivables)): ?>
-    <?php foreach ($receivables as $inv): ?>
+<?php if (!empty($unpaidInvoices)): ?>
+    <?php foreach ($unpaidInvoices as $inv): ?>
         <div id="modal-rem-<?= $inv['id'] ?>" class="modal-backdrop">
             <div class="modal-dialog modal-sm">
                 <div class="modal-header">

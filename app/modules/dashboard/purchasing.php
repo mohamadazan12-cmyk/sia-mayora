@@ -105,8 +105,8 @@ include __DIR__ . '/../../includes/dashboard_header.php';
     <a href="index.php?page=expenditure_procurement/returns" class="px-3 py-1.5 rounded-md bg-gray-50 border border-gray-200 text-[11px] font-semibold text-gray-700 hover:border-red-400 hover:text-[#EE2726] transition-colors">
       ↩️ Retur &amp; Nota Debit
     </a>
-    <a href="index.php?page=production/mrp" class="px-3 py-1.5 rounded-md bg-[#EE2726] text-white text-[11px] font-semibold hover:bg-red-700 transition-colors">
-      ⚡ Cek Kebutuhan MRP &rarr;
+    <a href="index.php?page=expenditure_procurement/pr_create" class="px-3 py-1.5 rounded-md bg-[#EE2726] text-white text-[11px] font-semibold hover:bg-red-700 transition-colors">
+      + Buat Permintaan Pembelian &rarr;
     </a>
   </div>
 </div>
