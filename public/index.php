@@ -58,6 +58,11 @@ if ($page === 'login') {
                 'hr'         => 'hr',
                 'manajer'    => 'manager',      // role_code DB = manajer
                 'manager'    => 'manager',      // fallback
+                'karyawan'   => 'karyawan',
+                'atasan'     => 'karyawan',
+                'payroll'    => 'karyawan',
+                'akuntansi'  => 'karyawan',
+                'umum_it'    => 'karyawan',
             ];
 
             setFlash('success', 'Selamat datang kembali, ' . $user['full_name'] . '!');

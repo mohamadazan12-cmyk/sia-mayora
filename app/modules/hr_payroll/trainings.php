@@ -11,8 +11,7 @@ $breadcrumbCategory = 'SDM & Penggajian';
 $db = getDbConnection();
 $user = currentUser();
 
-requireRole(['Administrator', 'admin', 'HR / Payroll', 'hr', 'Supervisor / Manajer', 'manager', 'manajer']);
-
+requireRole(['Administrator', 'admin', 'HR / Payroll', 'hr', 'Supervisor / Manajer', 'manager', 'manajer', 'atasan']);
 // -----------------------------------------------------------------------------
 // POST HANDLER: APPROVE / REJECT / CREATE TRAINING
 // -----------------------------------------------------------------------------

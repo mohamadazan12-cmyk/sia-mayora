@@ -8,7 +8,7 @@
 $db = getDbConnection();
 $user = currentUser();
 
-requireRole(['Administrator', 'admin', 'HR / Payroll', 'hr', 'Supervisor / Manajer', 'manager', 'manajer', 'Finance/Treasury', 'finance']);
+requireRole(['Administrator', 'admin', 'HR / Payroll', 'hr', 'Supervisor / Manajer', 'manager', 'manajer', 'Finance/Treasury', 'finance', 'akuntansi']);
 
 $bulanIndo = ['', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 

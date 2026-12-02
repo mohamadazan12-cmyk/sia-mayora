@@ -15,7 +15,7 @@ $activeTab = $_GET['tab'] ?? 'journal';
 
 // Handle Reversal Action (Finance & Admin only)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'reverse') {
-    requireRole(['Administrator', 'admin', 'Finance/Treasury', 'finance', 'Supervisor/Manajer', 'Supervisor / Manajer', 'manajer', 'manager']);
+    requireRole(['Administrator', 'admin', 'Finance/Treasury', 'finance', 'Supervisor/Manajer', 'Supervisor / Manajer', 'manajer', 'manager', 'akuntansi']);
     requireCsrf();
 
     $journalId = (int)($_POST['journal_id'] ?? 0);

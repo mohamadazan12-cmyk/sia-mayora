@@ -12,8 +12,7 @@ $db = getDbConnection();
 $user = currentUser();
 
 // Autorisasi: Admin, Manager, dan HR berhak melihat modul ini
-requireRole(['Administrator', 'admin', 'HR / Payroll', 'hr', 'Supervisor / Manajer', 'manager', 'manajer']);
-
+requireRole(['Administrator', 'admin', 'HR / Payroll', 'hr', 'Supervisor / Manajer', 'manager', 'manajer', 'atasan']);
 // -----------------------------------------------------------------------------
 // POST HANDLER: APPROVE / REJECT / CREATE MUTATION
 // -----------------------------------------------------------------------------
