@@ -38,28 +38,28 @@ SELECT 'umum_it', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi'
 WHERE NOT EXISTS (SELECT 1 FROM `users` WHERE `username` = 'umum_it');
 
 -- 3. Data karyawan yang terhubung ke akun (employees.user_id), supaya layanan mandiri berfungsi
--- Menggunakan kode EMP-086..EMP-090 agar tidak bentrok dengan EMP-009..EMP-085 yang sudah ada
+-- Menggunakan kode EMP-SDM-01..05 agar tidak bentrok dengan EMP-001..EMP-999 yang dibuat pengguna
 INSERT INTO `employees` (`code`, `full_name`, `department_id`, `position_id`, `join_date`, `base_salary`, `bank_account`, `bank_name`, `status`, `user_id`, `created_by`, `updated_by`)
-SELECT 'EMP-086', 'Rizky Ramadhan', 2, 4, '2024-03-01', 5600000.00, '1230001000086', 'Bank BCA', 'active', (SELECT id FROM users WHERE username = 'karyawan' LIMIT 1), 1, 1
+SELECT 'EMP-SDM-01', 'Rizky Ramadhan', 2, 4, '2024-03-01', 5600000.00, '1230001000086', 'Bank BCA', 'active', (SELECT id FROM users WHERE username = 'karyawan' LIMIT 1), 1, 1
 WHERE NOT EXISTS (SELECT 1 FROM `employees` WHERE `user_id` = (SELECT id FROM users WHERE username = 'karyawan' LIMIT 1))
-  AND NOT EXISTS (SELECT 1 FROM `employees` WHERE `code` = 'EMP-086');
+  AND NOT EXISTS (SELECT 1 FROM `employees` WHERE `code` = 'EMP-SDM-01');
 
 INSERT INTO `employees` (`code`, `full_name`, `department_id`, `position_id`, `join_date`, `base_salary`, `bank_account`, `bank_name`, `status`, `user_id`, `created_by`, `updated_by`)
-SELECT 'EMP-087', 'Hendro Wibowo', 2, 2, '2019-06-10', 18000000.00, '1230001000087', 'Bank BCA', 'active', (SELECT id FROM users WHERE username = 'atasan' LIMIT 1), 1, 1
+SELECT 'EMP-SDM-02', 'Hendro Wibowo', 2, 2, '2019-06-10', 18000000.00, '1230001000087', 'Bank BCA', 'active', (SELECT id FROM users WHERE username = 'atasan' LIMIT 1), 1, 1
 WHERE NOT EXISTS (SELECT 1 FROM `employees` WHERE `user_id` = (SELECT id FROM users WHERE username = 'atasan' LIMIT 1))
-  AND NOT EXISTS (SELECT 1 FROM `employees` WHERE `code` = 'EMP-087');
+  AND NOT EXISTS (SELECT 1 FROM `employees` WHERE `code` = 'EMP-SDM-02');
 
 INSERT INTO `employees` (`code`, `full_name`, `department_id`, `position_id`, `join_date`, `base_salary`, `bank_account`, `bank_name`, `status`, `user_id`, `created_by`, `updated_by`)
-SELECT 'EMP-088', 'Ratna Sari Dewi', 8, 11, '2022-02-14', 8200000.00, '5430001000088', 'Bank Mandiri', 'active', (SELECT id FROM users WHERE username = 'payroll' LIMIT 1), 1, 1
+SELECT 'EMP-SDM-03', 'Ratna Sari Dewi', 8, 11, '2022-02-14', 8200000.00, '5430001000088', 'Bank Mandiri', 'active', (SELECT id FROM users WHERE username = 'payroll' LIMIT 1), 1, 1
 WHERE NOT EXISTS (SELECT 1 FROM `employees` WHERE `user_id` = (SELECT id FROM users WHERE username = 'payroll' LIMIT 1))
-  AND NOT EXISTS (SELECT 1 FROM `employees` WHERE `code` = 'EMP-088');
+  AND NOT EXISTS (SELECT 1 FROM `employees` WHERE `code` = 'EMP-SDM-03');
 
 INSERT INTO `employees` (`code`, `full_name`, `department_id`, `position_id`, `join_date`, `base_salary`, `bank_account`, `bank_name`, `status`, `user_id`, `created_by`, `updated_by`)
-SELECT 'EMP-089', 'Nurul Hidayah', 5, 10, '2021-09-20', 8500000.00, '5430001000089', 'Bank Mandiri', 'active', (SELECT id FROM users WHERE username = 'akuntansi' LIMIT 1), 1, 1
+SELECT 'EMP-SDM-04', 'Nurul Hidayah', 5, 10, '2021-09-20', 8500000.00, '5430001000089', 'Bank Mandiri', 'active', (SELECT id FROM users WHERE username = 'akuntansi' LIMIT 1), 1, 1
 WHERE NOT EXISTS (SELECT 1 FROM `employees` WHERE `user_id` = (SELECT id FROM users WHERE username = 'akuntansi' LIMIT 1))
-  AND NOT EXISTS (SELECT 1 FROM `employees` WHERE `code` = 'EMP-089');
+  AND NOT EXISTS (SELECT 1 FROM `employees` WHERE `code` = 'EMP-SDM-04');
 
 INSERT INTO `employees` (`code`, `full_name`, `department_id`, `position_id`, `join_date`, `base_salary`, `bank_account`, `bank_name`, `status`, `user_id`, `created_by`, `updated_by`)
-SELECT 'EMP-090', 'Yoga Pratama', 8, 11, '2023-01-09', 7500000.00, '1230001000090', 'Bank BCA', 'active', (SELECT id FROM users WHERE username = 'umum_it' LIMIT 1), 1, 1
+SELECT 'EMP-SDM-05', 'Yoga Pratama', 8, 11, '2023-01-09', 7500000.00, '1230001000090', 'Bank BCA', 'active', (SELECT id FROM users WHERE username = 'umum_it' LIMIT 1), 1, 1
 WHERE NOT EXISTS (SELECT 1 FROM `employees` WHERE `user_id` = (SELECT id FROM users WHERE username = 'umum_it' LIMIT 1))
-  AND NOT EXISTS (SELECT 1 FROM `employees` WHERE `code` = 'EMP-090');
+  AND NOT EXISTS (SELECT 1 FROM `employees` WHERE `code` = 'EMP-SDM-05');
