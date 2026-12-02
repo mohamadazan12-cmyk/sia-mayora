@@ -38,6 +38,8 @@
    - Memperbaiki tombol `+ Buat Pengeluaran Bahan` agar melakukan smooth scroll, fokus input, pulse highlight merah Mayora, dan menampilkan toast informasi.
    - Menambahkan validasi backend: status SPK & gudang aktif, kuantitas tidak melebihi stok tersedia, serta penolakan batch kedaluwarsa (`expiry_date < issue_date`) atau gagal QC (`qc_inspections.result = 'fail'`).
    - Menambahkan konfirmasi internal sebelum submit dan menstandarkan modal Detail & Pembatalan.
+7. **Perbaikan Helper `truncate()` (`app/includes/helpers.php`):**
+   - Menambahkan fungsi `truncate($text, $length, $suffix)` yang sebelumnya belum terdefinisi sehingga menyebabkan render halaman `master_data/items` terhenti pada item yang memiliki deskripsi di server produksi.
 
 ---
 

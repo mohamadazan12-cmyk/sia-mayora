@@ -531,6 +531,26 @@ function tgl($date) {
 }
 
 /**
+ * Memotong teks panjang dengan ellipsis secara aman UTF-8
+ */
+function truncate($text, $length = 50, $suffix = '...') {
+    $text = trim((string)$text);
+    if ($text === '') {
+        return '';
+    }
+    if (function_exists('mb_strlen') && function_exists('mb_substr')) {
+        if (mb_strlen($text, 'UTF-8') <= $length) {
+            return $text;
+        }
+        return rtrim(mb_substr($text, 0, $length, 'UTF-8')) . $suffix;
+    }
+    if (strlen($text) <= $length) {
+        return $text;
+    }
+    return rtrim(substr($text, 0, $length)) . $suffix;
+}
+
+/**
  * Menghitung jumlah notifikasi unread sesuai peran dan pengguna saat ini
  */
 function getSystemNotificationCount($user = null) {
