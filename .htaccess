@@ -12,24 +12,17 @@ DirectoryIndex index.php
     RewriteEngine On
     RewriteBase /
 
-    # 1. Force HTTPS when accessed via public domain (excludes localhost)
-    RewriteCond %{HTTPS} off
-    RewriteCond %{HTTP:X-Forwarded-Proto} !https
-    RewriteCond %{HTTP_HOST} !localhost [NC]
-    RewriteCond %{HTTP_HOST} !127\.0\.0\.1 [NC]
-    RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
-
-    # 2. Block sensitive files and directories from public web access
+    # 1. Block sensitive files and directories from public web access
     RewriteRule ^\.(env|git) - [F,L]
     RewriteRule ^(app|database|tests|backups|storage)/ - [F,L]
     RewriteRule \.(sql|md|log|json|lock|bak|sh|bat|ps1)$ - [F,L]
 
-    # 3. Route static assets from /public/ if requested from root
+    # 2. Route static assets from /public/ if requested from root
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteCond %{DOCUMENT_ROOT}/public/$1 -f
     RewriteRule ^(.*)$ public/$1 [L]
 
-    # 4. If request is not a real file or directory, forward to index.php
+    # 3. If request is not a real file or directory, forward to index.php
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteCond %{REQUEST_FILENAME} !-d
     RewriteRule ^(.*)$ index.php [QSA,L]

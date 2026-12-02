@@ -52,6 +52,8 @@ jobs:
             **/backups/**
             **/database/*.sql
             **/tests/**
+            **/reference/**
+            **/router.php
             **/*.md
             **/.env*
             **/CLOUDFLARE*

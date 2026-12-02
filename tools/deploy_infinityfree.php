@@ -55,27 +55,33 @@ $useSsl  = !empty($config['ftp_ssl']);
 echo "1. Menghubungkan ke FTP Server: {$ftpHost}:{$ftpPort}...\n";
 $connId = false;
 if ($useSsl && function_exists('ftp_ssl_connect')) {
-    echo "   (Menggunakan enkripsi FTPS/TLS)\n";
-    $connId = @ftp_ssl_connect($ftpHost, $ftpPort, 30);
-}
-if (!$connId) {
-    echo "   (Menggunakan mode FTP standard)\n";
-    $connId = @ftp_connect($ftpHost, $ftpPort, 30);
+    echo "   (Mencoba koneksi FTPS/TLS...)\n";
+    $connId = @ftp_ssl_connect($ftpHost, $ftpPort, 15);
+    if ($connId && @ftp_login($connId, $ftpUser, $ftpPass)) {
+        echo "   [OK] Terhubung & login FTPS/TLS berhasil!\n";
+        $loginResult = true;
+    } else {
+        if ($connId) @ftp_close($connId);
+        $connId = false;
+        echo "   (FTPS tidak merespon data connection, beralih ke mode FTP standard...)\n";
+    }
 }
 
 if (!$connId) {
-    echo "   [ERROR] Gagal menyambung ke FTP host: {$ftpHost}\n";
-    exit(1);
+    echo "   (Menggunakan mode FTP standard)...\n";
+    $connId = @ftp_connect($ftpHost, $ftpPort, 20);
+    if (!$connId) {
+        echo "   [ERROR] Gagal menyambung ke FTP host: {$ftpHost}\n";
+        exit(1);
+    }
+    $loginResult = @ftp_login($connId, $ftpUser, $ftpPass);
+    if (!$loginResult) {
+        echo "   [ERROR] Login FTP gagal! Periksa username/password pada .deploy_config.json\n";
+        @ftp_close($connId);
+        exit(1);
+    }
+    echo "   [OK] Login FTP berhasil!\n";
 }
-
-echo "2. Melakukan Autentikasi FTP (User: {$ftpUser})...\n";
-$loginResult = @ftp_login($connId, $ftpUser, $ftpPass);
-if (!$loginResult) {
-    echo "   [ERROR] Login FTP gagal! Periksa username/password pada .deploy_config.json\n";
-    ftp_close($connId);
-    exit(1);
-}
-echo "   [OK] Login FTP berhasil!\n";
 
 ftp_pasv($connId, true);
 
@@ -104,6 +110,8 @@ $excludePatterns = [
     '/^database[\/\\\\].*\.sql$/',
     '/^tests/',
     '/^tools/',
+    '/^reference/',
+    '/^router\.php$/',
     '/^CLOUDFLARE/',
     '/^deploy_config/',
     '/^\.deploy_config/',
@@ -143,20 +151,34 @@ function getFilesToUpload($dir, $baseDir, $excludePatterns) {
 $filesToUpload = getFilesToUpload($rootDir, $rootDir, $excludePatterns);
 echo "   [OK] Ditemukan " . count($filesToUpload) . " berkas untuk diunggah ke {$ftpDir}.\n";
 
-// Helper create remote directory recursively
-function ftpMakeDirAll($connId, $remoteDir) {
+// Helper create remote directory recursively with cache
+$createdDirs = [];
+function ftpEnsureDir($connId, $remoteDir) {
+    global $createdDirs;
+    $remoteDir = '/' . trim($remoteDir, '/');
+    if (isset($createdDirs[$remoteDir])) {
+        return;
+    }
     $parts = explode('/', trim($remoteDir, '/'));
     $current = '';
     foreach ($parts as $part) {
         $current .= '/' . $part;
-        if (!@ftp_chdir($connId, $current)) {
-            @ftp_mkdir($connId, $current);
+        if (!isset($createdDirs[$current])) {
+            if (!@ftp_chdir($connId, $current)) {
+                @ftp_mkdir($connId, $current);
+            }
+            $createdDirs[$current] = true;
         }
     }
+    @ftp_chdir($connId, '/');
 }
 
 // 5. Upload files
 echo "5. Mengunggah berkas ke server InfinityFree...\n";
+
+// Remove default placeholder index2.html if present
+@ftp_delete($connId, $ftpDir . '/index2.html');
+
 $uploaded = 0;
 $failed = 0;
 
@@ -165,7 +187,7 @@ foreach ($filesToUpload as $idx => $relFile) {
     $remotePath = $ftpDir . '/' . $relFile;
     $remoteDirName = dirname($remotePath);
 
-    ftpMakeDirAll($connId, $remoteDirName);
+    ftpEnsureDir($connId, $remoteDirName);
 
     $ext = strtolower(pathinfo($localPath, PATHINFO_EXTENSION));
     $mode = in_array($ext, ['png', 'jpg', 'jpeg', 'gif', 'ico', 'pdf', 'woff', 'woff2', 'ttf']) ? FTP_BINARY : FTP_ASCII;
