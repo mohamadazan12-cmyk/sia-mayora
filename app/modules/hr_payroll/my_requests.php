@@ -326,7 +326,7 @@ include __DIR__ . '/../../includes/header.php';
                                 <td><?= $r['decision_notes'] ? e($r['decision_notes']) : '-' ?></td>
                                 <td>
                                     <?php if ($r['status'] === 'pending'): ?>
-                                        <form method="POST" action="index.php?page=hr_payroll/my_requests" onsubmit="return confirm('Batalkan pengajuan <?= e($r['request_number']) ?>?');" style="display:inline;">
+                                        <form method="POST" action="index.php?page=hr_payroll/my_requests" data-confirm="Batalkan pengajuan <?= e($r['request_number']) ?>?" data-confirm-title="Konfirmasi Tindakan" style="display:inline;">
                                             <?= csrfField() ?>
                                             <input type="hidden" name="action_cancel_my_request" value="1">
                                             <input type="hidden" name="request_id" value="<?= (int)$r['id'] ?>">

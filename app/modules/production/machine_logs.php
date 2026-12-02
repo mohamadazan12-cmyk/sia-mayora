@@ -648,7 +648,7 @@ include __DIR__ . '/../../includes/header.php';
                             </td>
                             <td class="text-center" style="white-space: nowrap;">
                                 <?php if ($ms['status'] === 'scheduled'): ?>
-                                    <form action="index.php?page=production/machine_logs&tab=maintenance" method="POST" style="display: inline;" onsubmit="return confirm('Mulai pemeliharaan mesin ini sekarang? Status mesin akan diubah ke Maintenance.');">
+                                    <form action="index.php?page=production/machine_logs&tab=maintenance" method="POST" style="display: inline;" data-confirm="Mulai pemeliharaan mesin ini sekarang? Status mesin akan diubah ke Maintenance." data-confirm-title="Konfirmasi Tindakan">
                                         <?= csrfField() ?>
                                         <input type="hidden" name="action" value="update_maintenance_status">
                                         <input type="hidden" name="schedule_id" value="<?= $ms['id'] ?>">
@@ -657,7 +657,7 @@ include __DIR__ . '/../../includes/header.php';
                                             ⚙️ Mulai Pengerjaan
                                         </button>
                                     </form>
-                                    <form action="index.php?page=production/machine_logs&tab=maintenance" method="POST" style="display: inline;" onsubmit="return confirm('Batalkan jadwal pemeliharaan ini?');">
+                                    <form action="index.php?page=production/machine_logs&tab=maintenance" method="POST" style="display: inline;" data-confirm="Batalkan jadwal pemeliharaan ini?" data-confirm-title="Konfirmasi Tindakan">
                                         <?= csrfField() ?>
                                         <input type="hidden" name="action" value="update_maintenance_status">
                                         <input type="hidden" name="schedule_id" value="<?= $ms['id'] ?>">

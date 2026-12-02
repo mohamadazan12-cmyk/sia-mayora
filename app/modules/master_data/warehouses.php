@@ -143,6 +143,59 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $newStatus = $warehouse['is_active'] ? 0 : 1;
         $statusLabel = $newStatus ? 'diaktifkan' : 'dinonaktifkan';
 
+        // Validasi bisnis saat menonaktifkan gudang: cegah jika masih ada stok, reservasi, atau transaksi berjalan
+        if ($newStatus === 0) {
+            $blockReasons = [];
+
+            $stmtStkCheck = $db->prepare("
+                SELECT COALESCE(SUM(qty_available), 0) AS avail,
+                       COALESCE(SUM(qty_reserved), 0) AS resv,
+                       COALESCE(SUM(qty_on_hold), 0) AS hold_qty
+                FROM stock_balances
+                WHERE warehouse_id = :id
+            ");
+            $stmtStkCheck->execute([':id' => $whId]);
+            $stkRow = $stmtStkCheck->fetch(PDO::FETCH_ASSOC);
+            if ($stkRow) {
+                if ((float)$stkRow['avail'] > 0) {
+                    $blockReasons[] = 'masih menyimpan stok tersedia (' . formatNumber((float)$stkRow['avail']) . ' unit)';
+                }
+                if ((float)$stkRow['resv'] > 0) {
+                    $blockReasons[] = 'memiliki stok tereservasi (' . formatNumber((float)$stkRow['resv']) . ' unit)';
+                }
+                if ((float)$stkRow['hold_qty'] > 0) {
+                    $blockReasons[] = 'memiliki stok tertahan QC (' . formatNumber((float)$stkRow['hold_qty']) . ' unit)';
+                }
+            }
+
+            $stmtPoCheck = $db->prepare("
+                SELECT COUNT(*) FROM production_orders
+                WHERE (warehouse_material_id = :id1 OR warehouse_output_id = :id2)
+                  AND status IN ('draft', 'pending_approval', 'approved', 'waiting_material', 'in_progress')
+            ");
+            $stmtPoCheck->execute([':id1' => $whId, ':id2' => $whId]);
+            $activePdoCount = (int)$stmtPoCheck->fetchColumn();
+            if ($activePdoCount > 0) {
+                $blockReasons[] = "terikat pada {$activePdoCount} Perintah Produksi (SPK) yang masih berjalan";
+            }
+
+            $stmtDoCheck = $db->prepare("
+                SELECT COUNT(*) FROM delivery_orders
+                WHERE warehouse_id = :id AND status IN ('draft', 'picking', 'ready')
+            ");
+            $stmtDoCheck->execute([':id' => $whId]);
+            $activeDoCount = (int)$stmtDoCheck->fetchColumn();
+            if ($activeDoCount > 0) {
+                $blockReasons[] = "terikat pada {$activeDoCount} Surat Jalan (DO) yang belum selesai";
+            }
+
+            if (!empty($blockReasons)) {
+                setFlash('error', "Gudang {$warehouse['name']} ({$warehouse['code']}) tidak dapat dinonaktifkan karena " . implode(', ', $blockReasons) . ". Selesaikan transaksi atau kosongkan stok melalui mutasi resmi terlebih dahulu.");
+                header('Location: index.php?page=master_data/warehouses');
+                exit;
+            }
+        }
+
         $stmtUpd = $db->prepare("UPDATE warehouses SET is_active = :act, updated_at = NOW() WHERE id = :id");
         $stmtUpd->execute([':act' => $newStatus, ':id' => $whId]);
 
@@ -410,7 +463,7 @@ include __DIR__ . '/../../includes/header.php';
                             <td class="text-center">
                                 <div class="btn-group">
                                     <!-- Detail Modal Trigger -->
-                                    <button type="button" class="btn btn-sm btn-secondary" onclick="openModal('modal-detail-wh-<?= $wh['id'] ?>')" title="Lihat Rincian Gudang">
+                                    <button type="button" class="btn btn-sm btn-secondary" data-modal-target="modal-detail-wh-<?= $wh['id'] ?>" title="Lihat Rincian Gudang">
                                         👁️ Detail
                                     </button>
 
@@ -421,7 +474,12 @@ include __DIR__ . '/../../includes/header.php';
                                         </a>
 
                                         <!-- Toggle Status Trigger -->
-                                        <form action="index.php?page=master_data/warehouses" method="POST" style="display:inline;" onsubmit="return confirm('Apakah Anda yakin ingin <?= $wh['is_active'] ? 'menonaktifkan' : 'mengaktifkan' ?> gudang <?= e(addslashes($wh['name'])) ?>?');">
+                                        <form action="index.php?page=master_data/warehouses" method="POST" style="display:inline;"
+                                              data-confirm="Apakah Anda yakin ingin <?= $wh['is_active'] ? 'menonaktifkan' : 'mengaktifkan kembali' ?> gudang ini? <?= $wh['is_active'] ? 'Gudang yang masih menyimpan stok atau transaksi aktif tidak dapat dinonaktifkan.' : 'Gudang akan kembali tersedia untuk penyimpanan dan mutasi stok.' ?>"
+                                              data-confirm-title="<?= $wh['is_active'] ? 'Konfirmasi Nonaktifkan Gudang' : 'Konfirmasi Aktifkan Gudang' ?>"
+                                              data-confirm-object="<?= e($wh['code'] . ' — ' . $wh['name']) ?>"
+                                              data-confirm-variant="<?= $wh['is_active'] ? 'warning' : 'primary' ?>"
+                                              data-confirm-btn="<?= $wh['is_active'] ? 'Ya, Nonaktifkan' : 'Ya, Aktifkan' ?>">
                                             <?= csrfField() ?>
                                             <input type="hidden" name="action" value="toggle_status">
                                             <input type="hidden" name="warehouse_id" value="<?= $wh['id'] ?>">
@@ -431,7 +489,7 @@ include __DIR__ . '/../../includes/header.php';
                                         </form>
 
                                         <!-- Delete Trigger -->
-                                        <button type="button" class="btn btn-sm btn-outline-danger" onclick="openModal('modal-delete-wh-<?= $wh['id'] ?>')" title="Hapus Gudang">
+                                        <button type="button" class="btn btn-sm btn-outline-danger" data-modal-target="modal-delete-wh-<?= $wh['id'] ?>" title="Hapus Gudang">
                                             🗑️
                                         </button>
                                     <?php endif; ?>

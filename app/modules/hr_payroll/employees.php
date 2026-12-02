@@ -249,7 +249,7 @@ include __DIR__ . '/../../includes/header.php';
                                     Detail
                                 </a>
                                 <?php if (hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr'])): ?>
-                                    <form action="index.php?page=hr_payroll/employees" method="POST" style="display:inline;" onsubmit="return confirm('Ubah status kepegawaian <?= e(addslashes($emp['full_name'])) ?>?');">
+                                    <form action="index.php?page=hr_payroll/employees" method="POST" style="display:inline;" data-confirm="Ubah status kepegawaian <?= e(addslashes($emp['full_name'])) ?>?" data-confirm-title="Konfirmasi Tindakan">
                                         <?= csrfField() ?>
                                         <input type="hidden" name="action" value="toggle_status">
                                         <input type="hidden" name="employee_id" value="<?= $emp['id'] ?>">

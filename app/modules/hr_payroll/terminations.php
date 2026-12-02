@@ -274,13 +274,13 @@ include __DIR__ . '/../../includes/header.php';
                         <?php if ($d['status'] === 'Menunggu Persetujuan'): ?>
                             <?php if (hasRole(['Administrator', 'admin', 'Supervisor / Manajer', 'manager', 'manajer'])): ?>
                                 <div class="act-btns" style="justify-content:center;">
-                                    <form method="post" style="display:inline;" onsubmit="return confirm('Setujui pembayaran hak akhir untuk <?= e(addslashes($d['nama_karyawan'])) ?>?');">
+                                    <form method="post" style="display:inline;" data-confirm="Setujui pembayaran hak akhir untuk <?= e(addslashes($d['nama_karyawan'])) ?>?" data-confirm-title="Konfirmasi Tindakan">
                                         <?= csrfField() ?>
                                         <input type="hidden" name="action" value="setujui">
                                         <input type="hidden" name="id_pemberhentian" value="<?= $d['id'] ?>">
                                         <button type="submit" class="btn-sm btn-ok">Setujui</button>
                                     </form>
-                                    <form method="post" style="display:inline;" onsubmit="return confirm('Tolak permohonan hak akhir ini?');">
+                                    <form method="post" style="display:inline;" data-confirm="Tolak permohonan hak akhir ini?" data-confirm-title="Konfirmasi Tindakan">
                                         <?= csrfField() ?>
                                         <input type="hidden" name="action" value="tolak">
                                         <input type="hidden" name="id_pemberhentian" value="<?= $d['id'] ?>">

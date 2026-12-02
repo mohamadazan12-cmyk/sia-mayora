@@ -563,7 +563,7 @@ include __DIR__ . '/../../includes/header.php';
                     </button>
                 </form>
                 <?php if (hasRole(['Supervisor/Manajer', 'Supervisor / Manajer', 'Administrator', 'manajer', 'manager', 'admin', 'Petugas Produksi', 'produksi', 'ppic'])): ?>
-                    <form action="index.php?page=production/order_detail&id=<?= $pdoId ?>" method="POST" style="display: inline;" onsubmit="return confirm('Setujui dan terbitkan SPK ini secara langsung?');">
+                    <form action="index.php?page=production/order_detail&id=<?= $pdoId ?>" method="POST" style="display: inline;" data-confirm="Setujui dan terbitkan SPK ini secara langsung?" data-confirm-title="Konfirmasi Tindakan">
                         <?= csrfField() ?>
                         <button type="submit" name="action" value="approve_spk" class="btn btn-primary">
                             ✓ Terbitkan &amp; Setujui Langsung
@@ -572,13 +572,13 @@ include __DIR__ . '/../../includes/header.php';
                 <?php endif; ?>
             <?php elseif ($pdo['status'] === 'pending_approval'): ?>
                 <?php if (hasRole(['Supervisor/Manajer', 'Supervisor / Manajer', 'Administrator', 'manajer', 'manager', 'admin', 'Petugas Produksi', 'produksi', 'ppic'])): ?>
-                    <form action="index.php?page=production/order_detail&id=<?= $pdoId ?>" method="POST" style="display: inline;" onsubmit="return confirm('Apakah Anda menyetujui Perintah Kerja Produksi (SPK) ini?');">
+                    <form action="index.php?page=production/order_detail&id=<?= $pdoId ?>" method="POST" style="display: inline;" data-confirm="Apakah Anda menyetujui Perintah Kerja Produksi (SPK) ini?" data-confirm-title="Konfirmasi Tindakan">
                         <?= csrfField() ?>
                         <button type="submit" name="action" value="approve_spk" class="btn btn-success">
                             ✓ Setujui SPK (Approve)
                         </button>
                     </form>
-                    <form action="index.php?page=production/order_detail&id=<?= $pdoId ?>" method="POST" style="display: inline;" onsubmit="return confirm('Tolak Perintah Kerja Produksi (SPK) ini?');">
+                    <form action="index.php?page=production/order_detail&id=<?= $pdoId ?>" method="POST" style="display: inline;" data-confirm="Tolak Perintah Kerja Produksi (SPK) ini?" data-confirm-title="Konfirmasi Tindakan">
                         <?= csrfField() ?>
                         <input type="hidden" name="reject_reason" value="Ditolak pada peninjauan manajer">
                         <button type="submit" name="action" value="reject_spk" class="btn btn-danger">

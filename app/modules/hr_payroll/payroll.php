@@ -713,7 +713,7 @@ include __DIR__ . '/../../includes/header.php';
 
             <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
                 <?php if (in_array($selectedPeriod['status'], ['draft', 'calculating', 'review'])): ?>
-                    <form action="index.php?page=hr_payroll/payroll" method="POST" onsubmit="return confirm('Jalankan kalkulasi ulang komponen gaji untuk seluruh karyawan aktif?');">
+                    <form action="index.php?page=hr_payroll/payroll" method="POST" data-confirm="Jalankan kalkulasi ulang komponen gaji untuk seluruh karyawan aktif?" data-confirm-title="Konfirmasi Tindakan">
                         <?= csrfField() ?>
                         <input type="hidden" name="action_calculate_payroll" value="1">
                         <input type="hidden" name="period_id" value="<?= $selectedPeriod['id'] ?>">
@@ -724,7 +724,7 @@ include __DIR__ . '/../../includes/header.php';
                 <?php endif; ?>
 
                 <?php if ($selectedPeriod['status'] === 'review' && !empty($records)): ?>
-                    <form action="index.php?page=hr_payroll/payroll" method="POST" onsubmit="return confirm('Kirim rekap gaji ini ke Finance Manager untuk persetujuan pencairan?');">
+                    <form action="index.php?page=hr_payroll/payroll" method="POST" data-confirm="Kirim rekap gaji ini ke Finance Manager untuk persetujuan pencairan?" data-confirm-title="Konfirmasi Tindakan">
                         <?= csrfField() ?>
                         <input type="hidden" name="action_submit_finance" value="1">
                         <input type="hidden" name="period_id" value="<?= $selectedPeriod['id'] ?>">
@@ -735,7 +735,7 @@ include __DIR__ . '/../../includes/header.php';
                 <?php endif; ?>
 
                 <?php if (in_array($selectedPeriod['status'], ['review', 'pending_finance']) && hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr', 'payroll'])): ?>
-                    <form action="index.php?page=hr_payroll/payroll" method="POST" onsubmit="return confirm('Reset hasil kalkulasi gaji periode ini? Seluruh rincian gaji karyawan akan dihapus dan status kembali ke Draft.');">
+                    <form action="index.php?page=hr_payroll/payroll" method="POST" data-confirm="Reset hasil kalkulasi gaji periode ini? Seluruh rincian gaji karyawan akan dihapus dan status kembali ke Draft." data-confirm-title="Konfirmasi Tindakan">
                         <?= csrfField() ?>
                         <input type="hidden" name="action_reset_calculation" value="1">
                         <input type="hidden" name="period_id" value="<?= $selectedPeriod['id'] ?>">
@@ -958,7 +958,7 @@ include __DIR__ . '/../../includes/header.php';
 
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
             <?php if ($canEditSalaryRole && $isPeriodEditable): ?>
-                <form action="index.php?page=hr_payroll/payroll" method="POST" style="display:inline;" onsubmit="return confirm('Hitung ulang gaji karyawan ini berdasarkan data absensi terbaru? Penyesuaian manual akan dipertahankan.');">
+                <form action="index.php?page=hr_payroll/payroll" method="POST" style="display:inline;" data-confirm="Hitung ulang gaji karyawan ini berdasarkan data absensi terbaru? Penyesuaian manual akan dipertahankan." data-confirm-title="Konfirmasi Tindakan">
                     <?= csrfField() ?>
                     <input type="hidden" name="action_recalculate_single" value="1">
                     <input type="hidden" name="period_id" value="<?= (int)($selectedPeriod['id'] ?? 0) ?>">

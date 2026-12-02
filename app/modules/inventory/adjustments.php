@@ -195,6 +195,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $refNumber = generateDocNumber('BA-OPN', 'stock_movements', 'ref_number');
     }
 
+    // Validasi gudang & barang aktif serta cegah duplikasi dokumen (double submit)
+    $stmtWhChk = $db->prepare("SELECT id, name, is_active FROM warehouses WHERE id = :id");
+    $stmtWhChk->execute([':id' => $warehouseId]);
+    $whRow = $stmtWhChk->fetch(PDO::FETCH_ASSOC);
+    if (!$whRow || !(int)$whRow['is_active']) {
+        setFlash('error', 'Gudang yang dipilih tidak ditemukan atau sedang berstatus non-aktif.');
+        header('Location: index.php?page=inventory/adjustments');
+        exit;
+    }
+
+    $stmtItChk = $db->prepare("SELECT id, name, is_active FROM items WHERE id = :id");
+    $stmtItChk->execute([':id' => $itemId]);
+    $itRow = $stmtItChk->fetch(PDO::FETCH_ASSOC);
+    if (!$itRow || !(int)$itRow['is_active']) {
+        setFlash('error', 'Barang/material yang dipilih tidak ditemukan atau sedang berstatus non-aktif.');
+        header('Location: index.php?page=inventory/adjustments');
+        exit;
+    }
+
+    $stmtDupRef = $db->prepare("SELECT id FROM stock_movements WHERE movement_type = 'adjustment' AND ref_number = :ref AND item_id = :item_id AND warehouse_id = :wh_id LIMIT 1");
+    $stmtDupRef->execute([':ref' => $refNumber, ':item_id' => $itemId, ':wh_id' => $warehouseId]);
+    if ($stmtDupRef->fetchColumn()) {
+        setFlash('error', "Berita Acara {$refNumber} untuk barang dan gudang ini sudah pernah tercatat. Gunakan nomor referensi baru.");
+        header('Location: index.php?page=inventory/adjustments');
+        exit;
+    }
+
     $fullReason = $reasonType . ($notes !== '' ? ' - ' . $notes : '');
 
     try {
@@ -515,7 +542,11 @@ include __DIR__ . '/../../includes/header.php';
 
                 <div style="display:flex; justify-content:flex-end; gap:10px;">
                     <a href="index.php?page=inventory/adjustments" class="btn btn-secondary">Batal</a>
-                    <button type="submit" class="btn btn-primary" onclick="return confirm('Apakah Anda yakin data fisik aktual sudah dihitung dengan benar? Saldo stok gudang dan jurnal selisih akan langsung diperbarui.')">
+                    <button type="submit" class="btn btn-primary"
+                            data-confirm="Apakah Anda yakin data fisik aktual sudah dihitung dengan benar? Saldo stok gudang, mutasi persediaan, dan jurnal selisih akan langsung diperbarui secara atomik."
+                            data-confirm-title="Konfirmasi Penyesuaian Stok"
+                            data-confirm-variant="warning"
+                            data-confirm-btn="Ya, Simpan &amp; Posting">
                         💾 Simpan Penyesuaian Stok
                     </button>
                 </div>
@@ -714,11 +745,11 @@ include __DIR__ . '/../../includes/header.php';
 </div>
 
 <!-- Modal Detail Penyesuaian Stok -->
-<div id="modalDetailAdj" class="modal" style="display:none; position:fixed; z-index:1000; left:0; top:0; width:100%; height:100%; background-color:rgba(0,0,0,0.5); align-items:center; justify-content:center;">
-    <div class="modal-content" style="background:#fff; border-radius:8px; max-width:550px; width:90%; padding:24px; box-shadow:0 4px 20px rgba(0,0,0,0.2);">
+<div id="modalDetailAdj" class="modal-backdrop" style="display:none; z-index:9990;" role="dialog" aria-modal="true">
+    <div class="modal-dialog" style="max-width:560px; width:92%; padding:24px; background:#fff; border-radius:10px; box-shadow:0 4px 20px rgba(0,0,0,0.2);">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px; border-bottom:1px solid #e2e8f0; padding-bottom:10px;">
             <h3 style="margin:0;" id="dtAdjTitle">Detail Berita Acara Opname</h3>
-            <button type="button" style="background:none; border:none; font-size:20px; cursor:pointer;" onclick="document.getElementById('modalDetailAdj').style.display='none'">&times;</button>
+            <button type="button" class="modal-close" data-modal-close aria-label="Tutup">&times;</button>
         </div>
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; font-size:13.5px; margin-bottom:15px;">
             <div><strong>No. Berita Acara / Ref:</strong> <span id="dtAdjRef" style="font-family:monospace; font-weight:700;"></span></div>
@@ -733,15 +764,18 @@ include __DIR__ . '/../../includes/header.php';
             <div style="grid-column:1/-1;"><strong>Alasan &amp; Keterangan:</strong> <span id="dtAdjNotes"></span></div>
         </div>
         <div style="display:flex; justify-content:flex-end;">
-            <button type="button" class="btn btn-secondary" onclick="document.getElementById('modalDetailAdj').style.display='none'">Tutup</button>
+            <button type="button" class="btn btn-secondary" data-modal-close>Tutup</button>
         </div>
     </div>
 </div>
 
 <!-- Modal Pembalik Penyesuaian Stok (Reversal Voucher) -->
-<div id="modalReverseAdj" class="modal" style="display:none; position:fixed; z-index:1000; left:0; top:0; width:100%; height:100%; background-color:rgba(0,0,0,0.5); align-items:center; justify-content:center;">
-    <div class="modal-content" style="background:#fff; border-radius:8px; max-width:480px; width:90%; padding:24px; box-shadow:0 4px 20px rgba(0,0,0,0.2);">
-        <h3 style="margin-top:0; color:var(--danger);">Penerbitan Voucher Pembalik Penyesuaian</h3>
+<div id="modalReverseAdj" class="modal-backdrop" style="display:none; z-index:9990;" role="dialog" aria-modal="true">
+    <div class="modal-dialog" style="max-width:480px; width:92%; padding:24px; background:#fff; border-radius:10px; box-shadow:0 4px 20px rgba(0,0,0,0.2);">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; border-bottom:1px solid #fecaca; padding-bottom:10px;">
+            <h3 style="margin:0; color:var(--danger); font-size:16px;">Penerbitan Voucher Pembalik Penyesuaian</h3>
+            <button type="button" class="modal-close" data-modal-close aria-label="Tutup">&times;</button>
+        </div>
         <p style="color:var(--text-muted); font-size:14px;">
             Anda akan menerbitkan voucher koreksi/pembalik untuk Berita Acara <strong id="revAdjRefText"></strong> pada item <strong id="revAdjItemText"></strong>.
             Penyesuaian stok akan <strong>dinetralkan kembali secara atomik</strong> dan jurnal selisih akan <strong>dibalik (reversed)</strong>.
@@ -755,7 +789,7 @@ include __DIR__ . '/../../includes/header.php';
                 <textarea name="reversal_reason" class="form-control" rows="3" placeholder="Contoh: Kesalahan penghitungan fisik tim opname / dokumen ganda" required></textarea>
             </div>
             <div style="display:flex; justify-content:flex-end; gap:10px;">
-                <button type="button" class="btn btn-secondary" onclick="document.getElementById('modalReverseAdj').style.display='none'">Batal</button>
+                <button type="button" class="btn btn-secondary" data-modal-close>Batal</button>
                 <button type="submit" class="btn btn-danger">Terbitkan Voucher Pembalik</button>
             </div>
         </form>

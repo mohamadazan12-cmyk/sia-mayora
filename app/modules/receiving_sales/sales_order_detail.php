@@ -216,7 +216,7 @@ include __DIR__ . '/../../includes/header.php';
         <?php endif; ?>
 
         <?php if ($so['status'] === 'draft'): ?>
-            <form action="index.php?page=receiving_sales/sales_order_detail&id=<?= $soId ?>" method="POST" style="display:inline;" onsubmit="return confirm('Hapus draf SO <?= e($so['so_number']) ?> secara permanen?');">
+            <form action="index.php?page=receiving_sales/sales_order_detail&id=<?= $soId ?>" method="POST" style="display:inline;" data-confirm="Hapus draf SO <?= e($so['so_number']) ?> secara permanen?" data-confirm-title="Konfirmasi Tindakan">
                 <?= csrfField() ?>
                 <input type="hidden" name="action" value="delete_so">
                 <button type="submit" class="btn btn-secondary" style="color: var(--danger); border-color: var(--danger);">

@@ -536,7 +536,7 @@ include __DIR__ . '/../../includes/header.php';
                         </div>
                         <div class="modal-footer" style="display:flex; gap:8px;">
                             <button type="button" class="btn btn-secondary btn-sm" data-modal-close>Tutup</button>
-                            <button type="submit" name="decision" value="rejected" class="btn btn-danger btn-sm" onclick="return confirm('Apakah Anda yakin ingin menolak & meminta revisi payroll ini?');">
+                            <button type="submit" name="decision" value="rejected" class="btn btn-danger btn-sm" data-confirm="Apakah Anda yakin ingin menolak & meminta revisi payroll ini?" data-confirm-title="Konfirmasi Tindakan">
                                 ✕ Minta Revisi
                             </button>
                             <button type="submit" name="decision" value="approved" class="btn btn-success btn-sm">

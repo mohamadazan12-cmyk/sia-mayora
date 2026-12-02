@@ -457,7 +457,7 @@ include __DIR__ . '/../../includes/header.php';
                                         </a>
 
                                         <!-- Toggle Status Trigger -->
-                                        <form action="index.php?page=master_data/accounts" method="POST" style="display:inline;" onsubmit="return confirm('Apakah Anda yakin ingin <?= $acc['is_active'] ? 'menonaktifkan' : 'mengaktifkan' ?> akun <?= e(addslashes($acc['name'])) ?>?');">
+                                        <form action="index.php?page=master_data/accounts" method="POST" style="display:inline;" data-confirm="Apakah Anda yakin ingin <?= $acc['is_active'] ? 'menonaktifkan' : 'mengaktifkan' ?> akun <?= e(addslashes($acc['name'])) ?>?" data-confirm-title="Konfirmasi Tindakan">
                                             <?= csrfField() ?>
                                             <input type="hidden" name="action" value="toggle_status">
                                             <input type="hidden" name="account_id" value="<?= $acc['id'] ?>">

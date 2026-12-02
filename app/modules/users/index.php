@@ -397,7 +397,7 @@ include __DIR__ . '/../../includes/header.php';
 
                                         <!-- Toggle Status Button -->
                                         <?php if ($u['id'] !== $currentUser['id']): ?>
-                                            <form action="index.php?page=users/index" method="POST" style="margin:0; display:inline;" onsubmit="return confirm('Apakah Anda yakin ingin <?= $u['is_active'] ? 'menonaktifkan' : 'mengaktifkan' ?> akun ini?');">
+                                            <form action="index.php?page=users/index" method="POST" style="margin:0; display:inline;" data-confirm="Apakah Anda yakin ingin <?= $u['is_active'] ? 'menonaktifkan' : 'mengaktifkan' ?> akun ini?" data-confirm-title="Konfirmasi Tindakan">
                                                 <?= csrfField() ?>
                                                 <input type="hidden" name="action" value="toggle_status">
                                                 <input type="hidden" name="user_id" value="<?= $u['id'] ?>">

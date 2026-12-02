@@ -318,7 +318,7 @@ include __DIR__ . '/../../includes/header.php';
     </div>
     <?php if (hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr'])): ?>
         <div class="page-actions" style="display:flex; gap:10px;">
-            <form action="index.php?page=hr_payroll/attendance&date=<?= $selectedDate ?>" method="POST" onsubmit="return confirm('Catat seluruh karyawan aktif hadir terjadwal (08:00 - 17:00)?');">
+            <form action="index.php?page=hr_payroll/attendance&date=<?= $selectedDate ?>" method="POST" data-confirm="Catat seluruh karyawan aktif hadir terjadwal (08:00 - 17:00)?" data-confirm-title="Konfirmasi Tindakan">
                 <?= csrfField() ?>
                 <input type="hidden" name="action_quick_hadir_all" value="1">
                 <button type="submit" class="btn btn-secondary">

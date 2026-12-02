@@ -188,7 +188,7 @@ include __DIR__ . '/../../includes/header.php';
             </button>
         <?php endif; ?>
         <?php if ($pr['status'] === 'draft'): ?>
-            <form action="index.php?page=expenditure_procurement/pr_detail&id=<?= $prId ?>" method="POST" style="display:inline;" onsubmit="return confirm('Hapus draf PR <?= e($pr['pr_number']) ?> secara permanen?');">
+            <form action="index.php?page=expenditure_procurement/pr_detail&id=<?= $prId ?>" method="POST" style="display:inline;" data-confirm="Hapus draf PR <?= e($pr['pr_number']) ?> secara permanen?" data-confirm-title="Konfirmasi Tindakan">
                 <?= csrfField() ?>
                 <input type="hidden" name="action" value="delete_pr">
                 <button type="submit" class="btn btn-secondary" style="color: var(--danger); border-color: var(--danger);">

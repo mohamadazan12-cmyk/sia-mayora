@@ -184,7 +184,7 @@ include __DIR__ . '/../../includes/header.php';
         
         <?php if ($po['status'] === 'draft'): ?>
             <?php if (hasRole(['Supervisor/Manajer', 'Supervisor / Manajer', 'Administrator', 'manajer', 'manager', 'admin', 'Petugas Pembelian', 'pembelian', 'purchasing'])): ?>
-                <form action="index.php?page=expenditure_procurement/po_detail&id=<?= $poId ?>" method="POST" style="display:inline;" onsubmit="return confirm('Apakah Anda yakin ingin menyetujui dan menerbitkan Pesanan Pembelian <?= e($po['po_number']) ?>?');">
+                <form action="index.php?page=expenditure_procurement/po_detail&id=<?= $poId ?>" method="POST" style="display:inline;" data-confirm="Apakah Anda yakin ingin menyetujui dan menerbitkan Pesanan Pembelian <?= e($po['po_number']) ?>?" data-confirm-title="Konfirmasi Tindakan">
                     <?= csrfField() ?>
                     <input type="hidden" name="action" value="approve_po">
                     <button type="submit" class="btn btn-primary">
@@ -195,7 +195,7 @@ include __DIR__ . '/../../includes/header.php';
             <a href="index.php?page=expenditure_procurement/po_create&id=<?= $po['id'] ?>" class="btn btn-warning">
                 ✏️ Edit PO
             </a>
-            <form action="index.php?page=expenditure_procurement/po_detail&id=<?= $poId ?>" method="POST" style="display:inline;" onsubmit="return confirm('Hapus draf PO <?= e($po['po_number']) ?> secara permanen?');">
+            <form action="index.php?page=expenditure_procurement/po_detail&id=<?= $poId ?>" method="POST" style="display:inline;" data-confirm="Hapus draf PO <?= e($po['po_number']) ?> secara permanen?" data-confirm-title="Konfirmasi Tindakan">
                 <?= csrfField() ?>
                 <input type="hidden" name="action" value="delete_po">
                 <button type="submit" class="btn btn-secondary" style="color: var(--danger); border-color: var(--danger);">
