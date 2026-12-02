@@ -20,8 +20,42 @@ $page = $_GET['page'] ?? 'dashboard';
 
 // Handle Logout
 if ($page === 'logout') {
+    $reason = $_GET['reason'] ?? '';
+    if ($reason === 'timeout' && !empty($_SESSION['user_id'])) {
+        logAudit((int)$_SESSION['user_id'], 'logout_timeout', 'users', (int)$_SESSION['user_id'], null, 'Sesi berakhir otomatis (idle timeout)');
+        logoutUser(true);
+        session_start();
+        $_SESSION['flash_warning'] = 'Sesi Anda telah berakhir karena tidak ada aktivitas. Silakan masuk kembali.';
+        header('Location: index.php?page=login&timeout=1');
+        exit;
+    }
     logoutUser();
     header('Location: index.php?page=login');
+    exit;
+}
+
+// Handle Session Ping (Extend Session) & Session Status (Background Check)
+if ($page === 'session_ping') {
+    header('Content-Type: application/json');
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && isLoggedIn()) {
+        requireCsrf();
+        $_SESSION['last_activity'] = time();
+        echo json_encode(['ok' => true, 'timeout' => getSessionTimeoutSeconds()]);
+    } else {
+        http_response_code(401);
+        echo json_encode(['ok' => false]);
+    }
+    exit;
+}
+
+if ($page === 'session_status') {
+    header('Content-Type: application/json');
+    $active = isLoggedIn();
+    $rem = 0;
+    if ($active && !empty($_SESSION['last_activity'])) {
+        $rem = max(0, getSessionTimeoutSeconds() - (time() - (int)$_SESSION['last_activity']));
+    }
+    echo json_encode(['active' => $active, 'remaining' => $rem]);
     exit;
 }
 

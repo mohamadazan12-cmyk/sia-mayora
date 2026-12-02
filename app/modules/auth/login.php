@@ -70,6 +70,16 @@
 
 <?php 
 $errorMessage = !empty($loginError) ? $loginError : getFlash('error');
+$timeoutMsg = getFlash('warning');
+if (empty($timeoutMsg) && ($_GET['timeout'] ?? '') === '1') {
+    $timeoutMsg = 'Sesi Anda telah berakhir karena tidak ada aktivitas. Silakan masuk kembali.';
+}
+if (!empty($timeoutMsg) && empty($errorMessage)): ?>
+<div class="mb-5 p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-800 text-[13px] flex items-center gap-2" role="alert">
+  <span>&#9200; <?= e($timeoutMsg) ?></span>
+</div>
+<?php endif; ?>
+<?php
 if (!empty($errorMessage)): 
 ?>
 <!-- Error Message -->

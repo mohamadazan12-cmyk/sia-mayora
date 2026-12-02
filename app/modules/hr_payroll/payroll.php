@@ -4,6 +4,8 @@
  * Sistem Informasi Operasional Manufaktur dan Distribusi
  */
 
+require_once __DIR__ . '/../../services/payroll_service.php';
+
 // Helper functions for Indonesian PTKP & PPh 21 Calculation (UU HPP & PP 58/2023)
 if (!function_exists('getAnnualPtkp')) {
     function getAnnualPtkp($ptkpCode) {
@@ -140,7 +142,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_create_period'
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_calculate_payroll'])) {
     requireCsrf();
 
+    if (!hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr', 'payroll'])) {
+        setFlash('error', 'Akses ditolak: Anda tidak berwenang menghitung payroll.');
+        header('Location: index.php?page=hr_payroll/payroll');
+        exit;
+    }
+
     $periodId = (int)($_POST['period_id'] ?? 0);
+    $preserveManual = !isset($_POST['overwrite_manual']) || $_POST['overwrite_manual'] !== '1';
 
     try {
         $db->beginTransaction();
@@ -153,10 +162,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_calculate_payr
             throw new Exception('Periode penggajian tidak valid atau sudah disetujui / ditutup.');
         }
 
-        // Delete existing draft records for this period to allow clean recalculation
-        $db->prepare("DELETE FROM payroll_records WHERE payroll_period_id = :id")->execute([':id' => $periodId]);
+        $policy = PayrollService::getActivePolicy($db);
+        $compMap = PayrollService::getComponentMap($db);
 
-        // Fetch all active employees
         $employees = $db->query("
             SELECT e.*, d.name AS department_name, p.name AS position_name 
             FROM employees e
@@ -165,102 +173,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_calculate_payr
             WHERE e.status = 'active'
         ")->fetchAll();
 
-        // Prepared statements
-        $stmtRec = $db->prepare("
-            INSERT INTO payroll_records 
-            (payroll_period_id, employee_id, base_salary, total_earnings, total_deductions, net_salary, status, created_at)
-            VALUES 
-            (:p_id, :e_id, :base, :earnings, :deductions, :net, 'calculated', NOW())
-        ");
-
-        $stmtComp = $db->prepare("
-            INSERT INTO payroll_record_components (payroll_record_id, payroll_component_id, component_type, amount, notes)
-            VALUES (:r_id, :c_id, :c_type, :amount, :notes)
-        ");
-
         foreach ($employees as $emp) {
-            $baseSalary = (float)$emp['base_salary'];
-
-            // 1. Calculate Overtime Hours from attendance in period
-            $stmtOt = $db->prepare("
-                SELECT COALESCE(SUM(overtime_hours), 0) AS total_ot,
-                       SUM(CASE WHEN status = 'alpha' THEN 1 ELSE 0 END) AS alpha_days
-                FROM attendance_records 
-                WHERE employee_id = :eid AND attendance_date BETWEEN :s_date AND :e_date
-            ");
-            $stmtOt->execute([
-                ':eid'    => $emp['id'],
-                ':s_date' => $period['start_date'],
-                ':e_date' => $period['end_date'],
-            ]);
-            $attRow = $stmtOt->fetch();
-            $otHours = (float)($attRow['total_ot'] ?? 0);
-            $alphaDays = (int)($attRow['alpha_days'] ?? 0);
-
-            // Earnings components: dinamis membaca fixed_allowance master karyawan
-            $fixedAllowance = (float)($emp['fixed_allowance'] ?? 0);
-            if ($fixedAllowance > 0) {
-                $tunjJabatan = round($fixedAllowance * 0.60, 2);
-                $tunjTransport = round($fixedAllowance * 0.40, 2);
-            } else {
-                $tunjJabatan = (stripos($emp['position_name'], 'Manager') !== false || stripos($emp['position_name'], 'Kepala') !== false || stripos($emp['position_name'], 'Supervisor') !== false) ? 1500000.00 : 500000.00;
-                $tunjTransport = 800000.00;
-            }
-            $overtimePay = round(($baseSalary / 173) * 1.5 * $otHours, 2);
-            $bonusProd = (stripos($emp['department_name'], 'Produksi') !== false || stripos($emp['department_name'], 'Pabrik') !== false) ? 500000.00 : 0.00;
-
-            $totalEarnings = $baseSalary + $tunjJabatan + $tunjTransport + $overtimePay + $bonusProd;
-
-            // Deductions components
-            $bpjsTk = round($baseSalary * 0.03, 2); // 3%
-            $bpjsKes = round($baseSalary * 0.01, 2); // 1%
-            $potAlpha = round(($baseSalary / 22) * $alphaDays, 2);
-            
-            // PPh 21 dinamis berbasis PTKP (TK/0, K/1, K/2, K/3) dan Tarif Progresif UU HPP
-            $ptkpCode = !empty($emp['ptkp_code']) ? $emp['ptkp_code'] : 'TK/0';
-            $pph21 = calculateMonthlyPph21($totalEarnings, $ptkpCode, $bpjsTk);
-
-            $totalDeductions = $bpjsTk + $bpjsKes + $potAlpha + $pph21;
-            $netSalary = $totalEarnings - $totalDeductions;
-
-            // Insert Record
-            $stmtRec->execute([
-                ':p_id'       => $periodId,
-                ':e_id'       => $emp['id'],
-                ':base'       => $baseSalary,
-                ':earnings'   => $totalEarnings,
-                ':deductions' => $totalDeductions,
-                ':net'        => $netSalary,
-            ]);
-            $recordId = $db->lastInsertId();
-
-            // Insert Components:
-            // 1. GAPOK (ID 1)
-            $stmtComp->execute([':r_id' => $recordId, ':c_id' => 1, ':c_type' => 'penghasilan', ':amount' => $baseSalary, ':notes' => 'Gaji Pokok']);
-            // 2. TUNJ_JAB (ID 2)
-            $stmtComp->execute([':r_id' => $recordId, ':c_id' => 2, ':c_type' => 'penghasilan', ':amount' => $tunjJabatan, ':notes' => 'Tunjangan Struktural / Jabatan']);
-            // 3. TUNJ_TRANS (ID 3)
-            $stmtComp->execute([':r_id' => $recordId, ':c_id' => 3, ':c_type' => 'penghasilan', ':amount' => $tunjTransport, ':notes' => 'Uang Makan & Transportasi']);
-            // 4. LEMBUR (ID 4)
-            if ($overtimePay > 0) {
-                $stmtComp->execute([':r_id' => $recordId, ':c_id' => 4, ':c_type' => 'penghasilan', ':amount' => $overtimePay, ':notes' => "Upah Lembur ({$otHours} jam)"]);
-            }
-            // 5. BONUS_PROD (ID 5)
-            if ($bonusProd > 0) {
-                $stmtComp->execute([':r_id' => $recordId, ':c_id' => 5, ':c_type' => 'penghasilan', ':amount' => $bonusProd, ':notes' => 'Bonus Produktivitas Manufaktur']);
-            }
-            // 6. POT_BPJS_TK (ID 6)
-            $stmtComp->execute([':r_id' => $recordId, ':c_id' => 6, ':c_type' => 'potongan', ':amount' => $bpjsTk, ':notes' => 'BPJS Ketenagakerjaan JHT (3%)']);
-            // 7. POT_BPJS_KES (ID 7)
-            $stmtComp->execute([':r_id' => $recordId, ':c_id' => 7, ':c_type' => 'potongan', ':amount' => $bpjsKes, ':notes' => 'BPJS Kesehatan (1%)']);
-            // 8. POT_PPH21 (ID 8)
-            if ($pph21 > 0) {
-                $stmtComp->execute([':r_id' => $recordId, ':c_id' => 8, ':c_type' => 'potongan', ':amount' => $pph21, ':notes' => 'Estimasi PPh Pasal 21']);
-            }
-            // 9. POT_ALPHA (ID 10)
-            if ($potAlpha > 0) {
-                $stmtComp->execute([':r_id' => $recordId, ':c_id' => 10, ':c_type' => 'potongan', ':amount' => $potAlpha, ':notes' => "Potongan Ketidakhadiran ({$alphaDays} hari)"]);
-            }
+            PayrollService::calculateSingleEmployee($db, $periodId, $period, $emp, $policy, $compMap, $preserveManual);
         }
 
         // Advance Period Status to 'review'
@@ -269,8 +183,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_calculate_payr
 
         logAudit($user['id'], 'calculate_payroll', 'payroll_periods', $periodId, null, [
             'employees_count' => count($employees),
+            'preserve_manual' => $preserveManual,
             'status'          => 'review',
         ]);
+
+        if (class_exists('NotificationService')) {
+            NotificationService::create([
+                'user_id'   => null,
+                'role_code' => 'hr',
+                'title'     => "Payroll Siap Direview: {$period['period_code']}",
+                'message'   => "Perhitungan gaji {$period['period_code']} (" . count($employees) . " karyawan) telah selesai dan siap diverifikasi.",
+                'type'      => 'info',
+                'category'  => 'hr',
+                'link'      => "index.php?page=hr_payroll/payroll&period_id={$periodId}",
+                'ref_type'  => 'payroll_review',
+                'ref_id'    => $periodId,
+            ]);
+        }
 
         $db->commit();
         setFlash('success', "Kalkulasi payroll periode {$period['period_code']} berhasil diselesaikan untuk " . count($employees) . " karyawan.");
@@ -285,6 +214,85 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_calculate_payr
     }
 }
 
+// Handle Recalculate Single Employee Attendance & Salary
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_recalculate_single'])) {
+    requireCsrf();
+    if (!hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr', 'payroll'])) {
+        setFlash('error', 'Akses ditolak.');
+        header('Location: index.php?page=hr_payroll/payroll');
+        exit;
+    }
+    $periodId = (int)($_POST['period_id'] ?? 0);
+    $empId = (int)($_POST['employee_id'] ?? 0);
+    $preserveManual = !isset($_POST['overwrite_manual']) || $_POST['overwrite_manual'] !== '1';
+    try {
+        $db->beginTransaction();
+        $stmtP = $db->prepare("SELECT * FROM payroll_periods WHERE id = :id FOR UPDATE");
+        $stmtP->execute([':id' => $periodId]);
+        $period = $stmtP->fetch();
+        if (!$period || !in_array($period['status'], ['draft', 'review'], true)) {
+            throw new Exception('Hitung ulang hanya diperbolehkan pada periode Draft atau Review.');
+        }
+        $stmtE = $db->prepare("SELECT e.*, d.name AS department_name, p.name AS position_name FROM employees e JOIN departments d ON e.department_id = d.id JOIN positions p ON e.position_id = p.id WHERE e.id = :eid");
+        $stmtE->execute([':eid' => $empId]);
+        $emp = $stmtE->fetch();
+        if (!$emp) {
+            throw new Exception('Karyawan tidak ditemukan.');
+        }
+        $policy = PayrollService::getActivePolicy($db);
+        $compMap = PayrollService::getComponentMap($db);
+        PayrollService::calculateSingleEmployee($db, $periodId, $period, $emp, $policy, $compMap, $preserveManual);
+        logAudit($user['id'], 'recalculate_single_payroll', 'payroll_periods', $periodId, null, ['employee_id' => $empId, 'preserve_manual' => $preserveManual]);
+        $db->commit();
+        setFlash('success', "Gaji {$emp['full_name']} berhasil dihitung ulang berdasarkan data absensi terbaru.");
+    } catch (Exception $e) {
+        $db->rollBack();
+        setFlash('error', $e->getMessage());
+    }
+    header("Location: index.php?page=hr_payroll/payroll&period_id={$periodId}");
+    exit;
+}
+
+// Handle Manual Edit Salary Components by HRD / Payroll / Admin
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_edit_salary'])) {
+    requireCsrf();
+    if (!hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr', 'payroll'])) {
+        http_response_code(403);
+        setFlash('error', 'Akses ditolak: Anda tidak memiliki wewenang mengedit komponen gaji.');
+        header('Location: index.php?page=hr_payroll/payroll');
+        exit;
+    }
+    $periodId = (int)($_POST['period_id'] ?? 0);
+    $recordId = (int)($_POST['record_id'] ?? 0);
+    $reason   = trim($_POST['adjustment_reason'] ?? '');
+    $amounts  = $_POST['comp'] ?? [];
+
+    try {
+        $db->beginTransaction();
+        $res = PayrollService::saveManualAdjustment($db, $recordId, is_array($amounts) ? $amounts : [], $reason, (int)$user['id']);
+        if (class_exists('NotificationService')) {
+            NotificationService::create([
+                'user_id'   => null,
+                'role_code' => 'payroll',
+                'title'     => "Penyesuaian Gaji: {$res['emp_name']}",
+                'message'   => "Komponen gaji {$res['emp_name']} ({$res['period_code']}) disesuaikan oleh {$user['full_name']}. Alasan: {$reason}",
+                'type'      => 'info',
+                'category'  => 'hr',
+                'link'      => "index.php?page=hr_payroll/payroll&period_id={$periodId}",
+                'ref_type'  => 'payroll_adjustment',
+                'ref_id'    => $recordId,
+            ]);
+        }
+        $db->commit();
+        setFlash('success', "Penyesuaian gaji {$res['emp_name']} berhasil disimpan (Gaji Bersih: " . formatRupiah($res['net_salary']) . ").");
+    } catch (Exception $e) {
+        $db->rollBack();
+        setFlash('error', 'Gagal menyimpan penyesuaian gaji: ' . $e->getMessage());
+    }
+    header("Location: index.php?page=hr_payroll/payroll&period_id={$periodId}");
+    exit;
+}
+
 // Handle Submit to Finance
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_submit_finance'])) {
     requireCsrf();
@@ -293,11 +301,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_submit_finance
     $db->prepare("UPDATE payroll_periods SET status = 'pending_finance', updated_at = NOW(), updated_by = :uid WHERE id = :id")
        ->execute([':uid' => $user['id'], ':id' => $periodId]);
 
-    // Insert approval record for HR review
     $db->prepare("
         INSERT INTO payroll_approvals (payroll_period_id, approval_type, status, decided_by, decided_at, notes, created_at)
         VALUES (:p_id, 'hr_review', 'approved', :uid, NOW(), 'Gaji telah direview HR dan diteruskan ke Finance/Direksi', NOW())
     ")->execute([':p_id' => $periodId, ':uid' => $user['id']]);
+
+    if (class_exists('NotificationService')) {
+        $pCode = $db->query("SELECT period_code FROM payroll_periods WHERE id = " . (int)$periodId)->fetchColumn();
+        NotificationService::create([
+            'user_id'   => null,
+            'role_code' => 'finance',
+            'title'     => "Persetujuan Gaji Diperlukan: {$pCode}",
+            'message'   => "Rekap payroll {$pCode} telah diajukan oleh HR/Payroll dan menunggu otorisasi Finance.",
+            'type'      => 'warning',
+            'category'  => 'finance',
+            'link'      => "index.php?page=hr_payroll/approvals",
+            'ref_type'  => 'payroll_finance_approval',
+            'ref_id'    => $periodId,
+        ]);
+    }
 
     setFlash('success', 'Rekap payroll telah diteruskan ke Finance Manager untuk persetujuan pencairan dana.');
     header("Location: index.php?page=hr_payroll/payroll&period_id={$periodId}");
@@ -542,8 +564,45 @@ if ($selectedPeriodId > 0) {
             $periodTotals['deductions'] += (float)$r['total_deductions'];
             $periodTotals['net'] += (float)$r['net_salary'];
         }
+
+        // Preload components & adjustment logs for this period
+        $componentsByRecord = [];
+        $logsByRecord = [];
+        if (!empty($records)) {
+            $recIds = array_map(function($x) { return (int)$x['id']; }, $records);
+            $inSql = implode(',', $recIds);
+            $compRows = $db->query("
+                SELECT prc.*, pc.code, pc.name, pc.type, COALESCE(u.full_name, '-') AS editor_name
+                FROM payroll_record_components prc
+                JOIN payroll_components pc ON prc.payroll_component_id = pc.id
+                LEFT JOIN users u ON prc.updated_by = u.id
+                WHERE prc.payroll_record_id IN ({$inSql})
+                ORDER BY pc.sort_order ASC, pc.id ASC
+            ")->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($compRows as $cr) {
+                $componentsByRecord[(int)$cr['payroll_record_id']][] = $cr;
+            }
+
+            try {
+                $logRows = $db->query("
+                    SELECT pal.*, COALESCE(u.full_name, 'Sistem') AS changer_name
+                    FROM payroll_adjustment_logs pal
+                    LEFT JOIN users u ON pal.changed_by = u.id
+                    WHERE pal.payroll_record_id IN ({$inSql})
+                    ORDER BY pal.changed_at DESC, pal.id DESC
+                ")->fetchAll(PDO::FETCH_ASSOC);
+                foreach ($logRows as $lr) {
+                    $logsByRecord[(int)$lr['payroll_record_id']][] = $lr;
+                }
+            } catch (Throwable $e) {
+                // Table may not exist before migration
+            }
+        }
     }
 }
+$canEditSalaryRole = hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr', 'payroll']);
+$isPeriodEditable = $selectedPeriod && in_array($selectedPeriod['status'], ['draft', 'review'], true);
+$allStdComponents = $db->query("SELECT code, name, type FROM payroll_components WHERE is_active = 1 ORDER BY sort_order ASC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
 
 include __DIR__ . '/../../includes/header.php';
 ?>
@@ -720,21 +779,59 @@ include __DIR__ . '/../../includes/header.php';
                             <th class="text-right">Total Potongan</th>
                             <th class="text-right">Gaji Bersih (Net)</th>
                             <th>Rekening Bank</th>
+                            <th class="text-center">Aksi</th>
                         </tr>
                     </thead>
                     <tbody>
                         <?php if (empty($records)): ?>
                             <tr>
-                                <td colspan="9" class="text-center" style="padding:30px; color:#64748b;">
+                                <td colspan="10" class="text-center" style="padding:30px; color:#64748b;">
                                     Belum ada data gaji yang dihitung untuk periode ini. Silakan klik tombol <strong>"Hitung Gaji Karyawan"</strong> di atas.
                                 </td>
                             </tr>
                         <?php else: ?>
-                            <?php foreach ($records as $rec): ?>
+                            <?php foreach ($records as $rec):
+                                $recId = (int)$rec['id'];
+                                $recComps = $componentsByRecord[$recId] ?? [];
+                                $recLogs = $logsByRecord[$recId] ?? [];
+                                $payload = [
+                                    'record_id'       => $recId,
+                                    'employee_id'     => (int)$rec['employee_id'],
+                                    'employee_code'   => $rec['employee_code'],
+                                    'full_name'       => $rec['full_name'],
+                                    'department_name' => $rec['department_name'],
+                                    'position_name'   => $rec['position_name'],
+                                    'period_code'     => $selectedPeriod['period_code'],
+                                    'base_salary'     => (float)$rec['base_salary'],
+                                    'total_earnings'  => (float)$rec['total_earnings'],
+                                    'total_deductions'=> (float)$rec['total_deductions'],
+                                    'net_salary'      => (float)$rec['net_salary'],
+                                    'has_manual'      => (int)($rec['has_manual_adjustment'] ?? 0),
+                                    'attendance'      => [
+                                        'working_days_effective'  => (int)($rec['working_days_effective'] ?? 22),
+                                        'days_present'            => (int)($rec['days_present'] ?? 0),
+                                        'days_late'               => (int)($rec['days_late'] ?? 0),
+                                        'days_sick'               => (int)($rec['days_sick'] ?? 0),
+                                        'days_izin_paid'          => (int)($rec['days_izin_paid'] ?? 0),
+                                        'days_izin_unpaid'        => (int)($rec['days_izin_unpaid'] ?? 0),
+                                        'days_leave_paid'         => (int)($rec['days_leave_paid'] ?? 0),
+                                        'days_leave_unpaid'       => (int)($rec['days_leave_unpaid'] ?? 0),
+                                        'days_alpha'              => (int)($rec['days_alpha'] ?? 0),
+                                        'days_holiday'            => (int)($rec['days_holiday'] ?? 0),
+                                        'approved_overtime_hours' => (float)($rec['approved_overtime_hours'] ?? 0),
+                                    ],
+                                    'components'      => $recComps,
+                                    'logs'            => $recLogs,
+                                ];
+                                $jsonPayload = json_encode($payload, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP);
+                            ?>
                                 <tr>
                                     <td><strong><?= e($rec['employee_code']) ?></strong></td>
                                     <td>
                                         <strong><a href="index.php?page=hr_payroll/employee_detail&id=<?= $rec['employee_id'] ?>"><?= e($rec['full_name']) ?></a></strong>
+                                        <?php if (!empty($rec['has_manual_adjustment'])): ?>
+                                            <div><span class="badge" style="background:#fef3c7; color:#92400e; font-size:10px;">Penyesuaian Manual</span></div>
+                                        <?php endif; ?>
                                     </td>
                                     <td><?= e($rec['department_name']) ?></td>
                                     <td><?= e($rec['position_name']) ?></td>
@@ -745,6 +842,15 @@ include __DIR__ . '/../../includes/header.php';
                                     <td>
                                         <div><?= e($rec['bank_name'] ?: '-') ?></div>
                                         <small class="text-muted"><?= e($rec['bank_account'] ?: '') ?></small>
+                                    </td>
+                                    <td class="text-center" style="white-space:nowrap;">
+                                        <button type="button" class="btn btn-sm btn-secondary" onclick='openPayrollDetailModal(<?= $jsonPayload ?>)'>Detail Gaji</button>
+                                        <?php if ($canEditSalaryRole && $isPeriodEditable): ?>
+                                            <button type="button" class="btn btn-sm btn-primary" onclick='openEditSalaryModal(<?= $jsonPayload ?>)'>Edit Gaji</button>
+                                        <?php endif; ?>
+                                        <button type="button" class="btn btn-sm btn-secondary" onclick='openAdjustmentHistoryModal(<?= $jsonPayload ?>)'>
+                                            Riwayat<?= !empty($recLogs) ? ' (' . count($recLogs) . ')' : '' ?>
+                                        </button>
                                     </td>
                                 </tr>
                             <?php endforeach; ?>
@@ -757,7 +863,7 @@ include __DIR__ . '/../../includes/header.php';
                                 <td class="text-right" style="color:#0284c7;"><?= formatRupiah($periodTotals['gross']) ?></td>
                                 <td class="text-right" style="color:#dc2626;"><?= formatRupiah($periodTotals['deductions']) ?></td>
                                 <td class="text-right" style="color:#16a34a;"><?= formatRupiah($periodTotals['net']) ?></td>
-                                <td></td>
+                                <td colspan="2"></td>
                             </tr>
                         </tfoot>
                     <?php endif; ?>
@@ -819,7 +925,252 @@ include __DIR__ . '/../../includes/header.php';
     </div>
 </div>
 
+<!-- Modal Detail Gaji & Rekap Kehadiran -->
+<div id="modal-payroll-detail" class="modal" style="display:none; position:fixed; z-index:9999; left:0; top:0; width:100%; height:100%; background:rgba(0,0,0,0.5); align-items:center; justify-content:center;">
+    <div style="background:#fff; border-radius:8px; width:94%; max-width:780px; padding:24px; box-shadow:0 20px 25px -5px rgba(0,0,0,0.2); max-height:90vh; overflow-y:auto;">
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:12px; margin-bottom:16px;">
+            <div>
+                <h3 style="margin:0; font-size:17px;">Detail Gaji &amp; Rekap Kehadiran</h3>
+                <div id="dtl-emp-sub" style="font-size:12.5px; color:#64748b; margin-top:2px;"></div>
+            </div>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="closeModalById('modal-payroll-detail')">Tutup</button>
+        </div>
+
+        <h4 style="margin:0 0 8px; font-size:13px; color:#1e293b; text-transform:uppercase; letter-spacing:0.4px;">Ringkasan Kehadiran &amp; Sumber Data</h4>
+        <div id="dtl-att-grid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap:8px; margin-bottom:16px;"></div>
+
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px; margin-bottom:16px;">
+            <div>
+                <h4 style="margin:0 0 8px; font-size:13px; color:#0284c7;">Komponen Penghasilan</h4>
+                <table class="table" style="font-size:12px;">
+                    <tbody id="dtl-earn-body"></tbody>
+                </table>
+            </div>
+            <div>
+                <h4 style="margin:0 0 8px; font-size:13px; color:#dc2626;">Komponen Potongan</h4>
+                <table class="table" style="font-size:12px;">
+                    <tbody id="dtl-ded-body"></tbody>
+                </table>
+            </div>
+        </div>
+
+        <div id="dtl-totals-bar" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:12px 16px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; font-size:13px; margin-bottom:16px;"></div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+            <?php if ($canEditSalaryRole && $isPeriodEditable): ?>
+                <form action="index.php?page=hr_payroll/payroll" method="POST" style="display:inline;" onsubmit="return confirm('Hitung ulang gaji karyawan ini berdasarkan data absensi terbaru? Penyesuaian manual akan dipertahankan.');">
+                    <?= csrfField() ?>
+                    <input type="hidden" name="action_recalculate_single" value="1">
+                    <input type="hidden" name="period_id" value="<?= (int)($selectedPeriod['id'] ?? 0) ?>">
+                    <input type="hidden" name="employee_id" id="dtl-recalc-emp-id" value="">
+                    <button type="submit" class="btn btn-sm btn-primary">Hitung Ulang Absensi Karyawan Ini</button>
+                </form>
+            <?php else: ?>
+                <span></span>
+            <?php endif; ?>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="closeModalById('modal-payroll-detail')">Tutup</button>
+        </div>
+    </div>
+</div>
+
+<!-- Modal Edit Komponen Gaji -->
+<div id="modal-edit-salary" class="modal" style="display:none; position:fixed; z-index:9999; left:0; top:0; width:100%; height:100%; background:rgba(0,0,0,0.5); align-items:center; justify-content:center;">
+    <div style="background:#fff; border-radius:8px; width:94%; max-width:760px; padding:24px; box-shadow:0 20px 25px -5px rgba(0,0,0,0.2); max-height:90vh; overflow-y:auto;">
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:12px; margin-bottom:16px;">
+            <div>
+                <h3 style="margin:0; font-size:17px;">Edit Komponen Gaji Karyawan</h3>
+                <div id="edit-emp-sub" style="font-size:12.5px; color:#64748b; margin-top:2px;"></div>
+            </div>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="closeModalById('modal-edit-salary')">Batal</button>
+        </div>
+
+        <form action="index.php?page=hr_payroll/payroll" method="POST" id="form-edit-salary">
+            <?= csrfField() ?>
+            <input type="hidden" name="action_edit_salary" value="1">
+            <input type="hidden" name="period_id" value="<?= (int)($selectedPeriod['id'] ?? 0) ?>">
+            <input type="hidden" name="record_id" id="edit-record-id" value="">
+
+            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:18px; margin-bottom:16px;">
+                <div>
+                    <h4 style="margin:0 0 10px; font-size:13px; color:#0284c7; border-bottom:1px solid #e2e8f0; padding-bottom:4px;">Komponen Penghasilan</h4>
+                    <div id="edit-earn-fields"></div>
+                </div>
+                <div>
+                    <h4 style="margin:0 0 10px; font-size:13px; color:#dc2626; border-bottom:1px solid #e2e8f0; padding-bottom:4px;">Komponen Potongan</h4>
+                    <div id="edit-ded-fields"></div>
+                </div>
+            </div>
+
+            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:12px 16px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; font-size:13px; margin-bottom:14px;">
+                <div>Total Bruto: <strong id="edit-sum-gross" style="color:#0284c7;">Rp 0</strong></div>
+                <div>Total Potongan: <strong id="edit-sum-ded" style="color:#dc2626;">Rp 0</strong></div>
+                <div>Total Gaji Bersih: <strong id="edit-sum-net" style="color:#16a34a;">Rp 0</strong></div>
+            </div>
+
+            <div class="form-group" style="margin-bottom:16px;">
+                <label style="font-size:12.5px; font-weight:600;">Alasan Penyesuaian Manual *</label>
+                <input type="text" name="adjustment_reason" required maxlength="255" placeholder="Misal: Penyesuaian bonus target produksi / Koreksi potongan kasbon">
+            </div>
+
+            <div style="display:flex; justify-content:flex-end; gap:10px;">
+                <button type="button" class="btn btn-secondary" onclick="closeModalById('modal-edit-salary')">Batal</button>
+                <button type="submit" class="btn btn-primary">Simpan Perubahan Gaji</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- Modal Riwayat Perubahan Gaji -->
+<div id="modal-adjustment-history" class="modal" style="display:none; position:fixed; z-index:9999; left:0; top:0; width:100%; height:100%; background:rgba(0,0,0,0.5); align-items:center; justify-content:center;">
+    <div style="background:#fff; border-radius:8px; width:94%; max-width:700px; padding:24px; box-shadow:0 20px 25px -5px rgba(0,0,0,0.2); max-height:90vh; overflow-y:auto;">
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:12px; margin-bottom:16px;">
+            <div>
+                <h3 style="margin:0; font-size:17px;">Riwayat Perubahan Komponen Gaji</h3>
+                <div id="hist-emp-sub" style="font-size:12.5px; color:#64748b; margin-top:2px;"></div>
+            </div>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="closeModalById('modal-adjustment-history')">Tutup</button>
+        </div>
+        <div id="hist-body"></div>
+    </div>
+</div>
+
 <script>
+const ALL_STD_COMPONENTS = <?= json_encode($allStdComponents, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+
+function fmtRp(n) {
+    return 'Rp ' + Math.round(Number(n) || 0).toLocaleString('id-ID');
+}
+function closeModalById(id) {
+    const m = document.getElementById(id);
+    if (m) m.style.display = 'none';
+}
+
+function openPayrollDetailModal(data) {
+    document.getElementById('dtl-emp-sub').textContent = data.employee_code + ' • ' + data.full_name + ' (' + data.department_name + ' - ' + data.position_name + ') • Periode ' + data.period_code;
+    const recalcEl = document.getElementById('dtl-recalc-emp-id');
+    if (recalcEl) recalcEl.value = data.employee_id;
+
+    const a = data.attendance || {};
+    const compByCode = {};
+    (data.components || []).forEach(c => { compByCode[c.code] = c; });
+    const otPay = compByCode['UPH-LMB'] ? Number(compByCode['UPH-LMB'].amount) : 0;
+    const potAbs = compByCode['POT_ALPHA'] ? Number(compByCode['POT_ALPHA'].amount) : 0;
+    const potCuti = compByCode['POT-CUTI'] ? Number(compByCode['POT-CUTI'].amount) : 0;
+
+    const metrics = [
+        ['Hari Kerja Efektif', (a.working_days_effective || 22) + ' hari'],
+        ['Hari Hadir', (a.days_present || 0) + ' hari'],
+        ['Hari Terlambat', (a.days_late || 0) + ' hari'],
+        ['Hari Sakit', (a.days_sick || 0) + ' hari'],
+        ['Izin (Berbayar/Tdk)', (a.days_izin_paid || 0) + ' / ' + (a.days_izin_unpaid || 0)],
+        ['Cuti Berbayar', (a.days_leave_paid || 0) + ' hari'],
+        ['Cuti Tdk Berbayar', (a.days_leave_unpaid || 0) + ' hari'],
+        ['Hari Alpha', (a.days_alpha || 0) + ' hari'],
+        ['Hari Libur', (a.days_holiday || 0) + ' hari'],
+        ['Jam Lembur Disetujui', (a.approved_overtime_hours || 0) + ' jam'],
+        ['Total Upah Lembur', fmtRp(otPay)],
+        ['Potongan Absensi', fmtRp(potAbs)],
+        ['Potongan Cuti/Izin Tdk Berbayar', fmtRp(potCuti)],
+    ];
+    document.getElementById('dtl-att-grid').innerHTML = metrics.map(m =>
+        `<div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:8px 10px;">
+            <div style="font-size:10.5px; color:#64748b;">${m[0]}</div>
+            <div style="font-size:13px; font-weight:700; color:#0f172a; margin-top:2px;">${m[1]}</div>
+        </div>`
+    ).join('');
+
+    let earnHtml = '';
+    let dedHtml = '';
+    (data.components || []).forEach(c => {
+        const srcBadge = Number(c.is_manual) === 1
+            ? '<span class="badge" style="background:#fef3c7; color:#92400e; font-size:9.5px;">Manual</span>'
+            : '<span class="badge" style="background:#e0f2fe; color:#0369a1; font-size:9.5px;">Otomatis</span>';
+        const row = `<tr>
+            <td><div><strong>${c.name}</strong> ${srcBadge}</div><small style="color:#64748b;">${c.notes || ''}</small></td>
+            <td class="text-right" style="white-space:nowrap; font-weight:600;">${fmtRp(c.amount)}</td>
+        </tr>`;
+        if (c.component_type === 'penghasilan') earnHtml += row;
+        else dedHtml += row;
+    });
+    document.getElementById('dtl-earn-body').innerHTML = earnHtml || '<tr><td colspan="2" class="text-muted">-</td></tr>';
+    document.getElementById('dtl-ded-body').innerHTML = dedHtml || '<tr><td colspan="2" class="text-muted">-</td></tr>';
+
+    document.getElementById('dtl-totals-bar').innerHTML = `
+        <div>Total Bruto: <strong style="color:#0284c7;">${fmtRp(data.total_earnings)}</strong></div>
+        <div>Total Potongan: <strong style="color:#dc2626;">${fmtRp(data.total_deductions)}</strong></div>
+        <div>Gaji Bersih: <strong style="color:#16a34a;">${fmtRp(data.net_salary)}</strong></div>
+    `;
+    document.getElementById('modal-payroll-detail').style.display = 'flex';
+}
+
+function recalcEditSummary() {
+    let gross = 0, ded = 0;
+    document.querySelectorAll('#form-edit-salary input[data-ctype]').forEach(inp => {
+        const v = Math.max(0, Number(inp.value) || 0);
+        if (inp.getAttribute('data-ctype') === 'penghasilan') gross += v;
+        else ded += v;
+    });
+    document.getElementById('edit-sum-gross').textContent = fmtRp(gross);
+    document.getElementById('edit-sum-ded').textContent = fmtRp(ded);
+    document.getElementById('edit-sum-net').textContent = fmtRp(gross - ded);
+}
+
+function openEditSalaryModal(data) {
+    document.getElementById('edit-record-id').value = data.record_id;
+    document.getElementById('edit-emp-sub').textContent = data.employee_code + ' • ' + data.full_name + ' (' + data.department_name + ' - ' + data.position_name + ') • Periode ' + data.period_code;
+
+    const compByCode = {};
+    (data.components || []).forEach(c => { compByCode[c.code] = c; });
+
+    let earnFields = '';
+    let dedFields = '';
+    ALL_STD_COMPONENTS.forEach(sc => {
+        const existing = compByCode[sc.code];
+        const amt = existing ? Number(existing.amount) : 0;
+        const isMan = existing && Number(existing.is_manual) === 1;
+        const badge = isMan
+            ? '<span class="badge" style="background:#fef3c7; color:#92400e; font-size:9.5px;">Manual</span>'
+            : '<span class="badge" style="background:#e0f2fe; color:#0369a1; font-size:9.5px;">Otomatis</span>';
+        const html = `<div class="form-group" style="margin-bottom:8px;">
+            <label style="font-size:11.5px; display:flex; justify-content:space-between; align-items:center;">
+                <span>${sc.name}</span> ${badge}
+            </label>
+            <input type="number" step="1" min="0" name="comp[${sc.code}]" data-ctype="${sc.type}" value="${amt}" oninput="recalcEditSummary()" style="font-size:12.5px; padding:6px 8px;">
+        </div>`;
+        if (sc.type === 'penghasilan') earnFields += html;
+        else dedFields += html;
+    });
+
+    document.getElementById('edit-earn-fields').innerHTML = earnFields;
+    document.getElementById('edit-ded-fields').innerHTML = dedFields;
+    recalcEditSummary();
+    document.getElementById('modal-edit-salary').style.display = 'flex';
+}
+
+function openAdjustmentHistoryModal(data) {
+    document.getElementById('hist-emp-sub').textContent = data.employee_code + ' • ' + data.full_name + ' • Periode ' + data.period_code;
+    const logs = data.logs || [];
+    if (!logs.length) {
+        document.getElementById('hist-body').innerHTML = '<div style="padding:24px; text-align:center; color:#64748b;">Belum ada riwayat penyesuaian manual untuk data gaji ini.</div>';
+    } else {
+        document.getElementById('hist-body').innerHTML = `
+            <table class="table" style="font-size:12px;">
+                <thead><tr><th>Waktu</th><th>Pengubah</th><th>Komponen</th><th class="text-right">Nilai Lama</th><th class="text-right">Nilai Baru</th><th>Alasan</th></tr></thead>
+                <tbody>
+                    ${logs.map(l => `<tr>
+                        <td>${l.changed_at}</td>
+                        <td>${l.changer_name}</td>
+                        <td><strong>${l.component_name}</strong></td>
+                        <td class="text-right">${fmtRp(l.old_amount)}</td>
+                        <td class="text-right" style="font-weight:700; color:#0284c7;">${fmtRp(l.new_amount)}</td>
+                        <td>${l.reason}</td>
+                    </tr>`).join('')}
+                </tbody>
+            </table>`;
+    }
+    document.getElementById('modal-adjustment-history').style.display = 'flex';
+}
+
 function openReverseApprovalModal(id, code) {
     document.getElementById('rev-period-id').value = id;
     document.getElementById('rev-period-code').textContent = code;

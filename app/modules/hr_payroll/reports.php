@@ -42,7 +42,8 @@ if ($jenis === 'biaya_tk') {
         FROM payroll_records pr
         JOIN employees e ON pr.employee_id = e.id
         LEFT JOIN departments d ON e.department_id = d.id
-        LEFT JOIN payroll_record_components ot ON ot.payroll_record_id = pr.id AND ot.payroll_component_id = 4
+        LEFT JOIN payroll_record_components ot ON ot.payroll_record_id = pr.id
+            AND ot.payroll_component_id = (SELECT id FROM payroll_components WHERE code = 'UPH-LMB' LIMIT 1)
         WHERE pr.payroll_period_id = :pid
         ORDER BY e.full_name ASC
     ");
@@ -77,9 +78,12 @@ if ($jenis === 'biaya_tk') {
         FROM payroll_records pr
         JOIN employees e ON pr.employee_id = e.id
         LEFT JOIN departments d ON e.department_id = d.id
-        LEFT JOIN payroll_record_components pph ON pph.payroll_record_id = pr.id AND pph.payroll_component_id = 8
-        LEFT JOIN payroll_record_components tk ON tk.payroll_record_id = pr.id AND tk.payroll_component_id = 6
-        LEFT JOIN payroll_record_components kes ON kes.payroll_record_id = pr.id AND kes.payroll_component_id = 7
+        LEFT JOIN payroll_record_components pph ON pph.payroll_record_id = pr.id
+            AND pph.payroll_component_id = (SELECT id FROM payroll_components WHERE code = 'POT-PPH21' LIMIT 1)
+        LEFT JOIN payroll_record_components tk ON tk.payroll_record_id = pr.id
+            AND tk.payroll_component_id = (SELECT id FROM payroll_components WHERE code = 'POT-BPJS-TK' LIMIT 1)
+        LEFT JOIN payroll_record_components kes ON kes.payroll_record_id = pr.id
+            AND kes.payroll_component_id = (SELECT id FROM payroll_components WHERE code = 'POT-BPJS-KES' LIMIT 1)
         WHERE pr.payroll_period_id = :pid
         ORDER BY e.full_name ASC
     ");
