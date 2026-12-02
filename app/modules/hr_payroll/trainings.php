@@ -261,13 +261,13 @@ include __DIR__ . '/../../includes/header.php';
                         <?php if ($d['status'] === 'Menunggu'): ?>
                             <?php if (hasRole(['Administrator', 'admin', 'Supervisor / Manajer', 'manager', 'manajer'])): ?>
                                 <div class="act-btns" style="justify-content:center;">
-                                    <form method="post" style="display:inline;" onsubmit="return confirm('Yakin ingin menyetujui program pelatihan dan alokasi anggaran ini?');">
+                                    <form method="post" style="display:inline;" data-confirm="Yakin ingin menyetujui program pelatihan dan alokasi anggaran ini?" data-confirm-title="Konfirmasi Tindakan">
                                         <?= csrfField() ?>
                                         <input type="hidden" name="action" value="setujui">
                                         <input type="hidden" name="id_pelatihan" value="<?= $d['id'] ?>">
                                         <button type="submit" class="btn-sm btn-ok">Setujui</button>
                                     </form>
-                                    <form method="post" style="display:inline;" onsubmit="return confirm('Yakin ingin menolak program pelatihan ini?');">
+                                    <form method="post" style="display:inline;" data-confirm="Yakin ingin menolak program pelatihan ini?" data-confirm-title="Konfirmasi Tindakan">
                                         <?= csrfField() ?>
                                         <input type="hidden" name="action" value="tolak">
                                         <input type="hidden" name="id_pelatihan" value="<?= $d['id'] ?>">

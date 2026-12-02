@@ -1187,3 +1187,84 @@ textarea.form-control, textarea {
         color: #000000 !important;
     }
 }
+
+/* -------------------------------------------------------------
+ * Global Toast Notifications & Loading Spinner (Mayora Theme)
+ * ----------------------------------------------------------- */
+#sia-toast-container {
+    position: fixed;
+    top: 20px;
+    right: 20px;
+    z-index: 10050;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-width: 380px;
+    width: calc(100% - 32px);
+    pointer-events: none;
+}
+
+.sia-toast {
+    pointer-events: auto;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    box-shadow: 0 12px 24px -6px rgba(15, 23, 42, 0.18);
+    font-size: 13px;
+    line-height: 1.45;
+    color: #0f172a;
+    animation: siaToastIn 0.2s ease-out;
+}
+
+.sia-toast-success { border-left: 4px solid #16a34a; background: #f0fdf4; color: #166534; }
+.sia-toast-error   { border-left: 4px solid #dc2626; background: #fef2f2; color: #991b1b; }
+.sia-toast-warning { border-left: 4px solid #d97706; background: #fffbeb; color: #92400e; }
+.sia-toast-info    { border-left: 4px solid #0284c7; background: #f0f9ff; color: #075985; }
+
+.sia-toast-close {
+    margin-left: auto;
+    background: transparent;
+    border: none;
+    color: inherit;
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0.65;
+    padding: 0 2px;
+}
+.sia-toast-close:hover { opacity: 1; }
+
+@keyframes siaToastIn {
+    from { opacity: 0; transform: translateX(20px); }
+    to   { opacity: 1; transform: translateX(0); }
+}
+
+.sia-btn-spinner {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: siaSpin 0.65s linear infinite;
+    vertical-align: -2px;
+    margin-right: 5px;
+}
+
+@keyframes siaSpin {
+    to { transform: rotate(360deg); }
+}
+
+.sia-highlight-pulse {
+    animation: siaPulseRed 1.4s ease-out 2;
+}
+
+@keyframes siaPulseRed {
+    0%   { box-shadow: 0 0 0 0 rgba(238, 39, 38, 0.45); }
+    70%  { box-shadow: 0 0 0 10px rgba(238, 39, 38, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(238, 39, 38, 0); }
+}

@@ -433,7 +433,7 @@ include __DIR__ . '/../../includes/header.php';
                                         <button type="button" class="btn btn-sm btn-primary" onclick="openModal('modal-process-return-<?= $ret['id'] ?>')">
                                             ✓ Proses &amp; CN
                                         </button>
-                                        <form action="index.php?page=receiving_sales/returns" method="POST" style="display:inline;" onsubmit="return confirm('Batalkan pengajuan retur <?= e($ret['return_number']) ?>?');">
+                                        <form action="index.php?page=receiving_sales/returns" method="POST" style="display:inline;" data-confirm="Batalkan pengajuan retur <?= e($ret['return_number']) ?>?" data-confirm-title="Konfirmasi Tindakan">
                                             <?= csrfField() ?>
                                             <input type="hidden" name="action_cancel_return" value="1">
                                             <input type="hidden" name="return_id" value="<?= $ret['id'] ?>">

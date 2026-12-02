@@ -351,7 +351,7 @@ include __DIR__ . '/../../includes/header.php';
                                             ✏️ Edit
                                         </a>
 
-                                        <form action="index.php?page=master_data/departments" method="POST" style="display:inline;" onsubmit="return confirm('Apakah Anda yakin ingin <?= $d['is_active'] ? 'menonaktifkan' : 'mengaktifkan' ?> departemen <?= e(addslashes($d['name'])) ?>?');">
+                                        <form action="index.php?page=master_data/departments" method="POST" style="display:inline;" data-confirm="Apakah Anda yakin ingin <?= $d['is_active'] ? 'menonaktifkan' : 'mengaktifkan' ?> departemen <?= e(addslashes($d['name'])) ?>?" data-confirm-title="Konfirmasi Tindakan">
                                             <?= csrfField() ?>
                                             <input type="hidden" name="action" value="toggle_status">
                                             <input type="hidden" name="department_id" value="<?= $d['id'] ?>">

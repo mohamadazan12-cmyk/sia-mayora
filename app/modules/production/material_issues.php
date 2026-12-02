@@ -80,6 +80,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
 
     if (!$selectedPdo) {
         $errors[] = 'Silakan pilih Perintah Produksi (SPK) yang valid.';
+    } elseif (!in_array($selectedPdo['status'], ['approved', 'waiting_material', 'in_progress'], true)) {
+        $errors[] = 'Status SPK tidak valid untuk pengeluaran bahan (harus Approved, Waiting Material, atau In Progress).';
+    } else {
+        $stmtWhAct = $db->prepare("SELECT is_active, name FROM warehouses WHERE id = :id");
+        $stmtWhAct->execute([':id' => $selectedPdo['warehouse_material_id']]);
+        $whAct = $stmtWhAct->fetch(PDO::FETCH_ASSOC);
+        if (!$whAct || !(int)$whAct['is_active']) {
+            $errors[] = 'Gudang asal bahan sedang berstatus non-aktif sehingga pengeluaran bahan tidak dapat diproses.';
+        }
     }
 
     $validIssues = [];
@@ -90,6 +99,53 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
         $lot = trim($lotBatches[$idx] ?? '');
 
         if ($itemId > 0 && $qty > 0) {
+            // Cek info barang & stok tersedia
+            $stmtItemChk = $db->prepare("
+                SELECT i.name, i.code, i.is_active, COALESCE(sb.qty_available, 0) AS qty_avail
+                FROM items i
+                LEFT JOIN stock_balances sb ON sb.item_id = i.id AND sb.warehouse_id = :wh_id
+                WHERE i.id = :item_id
+            ");
+            $stmtItemChk->execute([
+                ':wh_id'   => $selectedPdo ? $selectedPdo['warehouse_material_id'] : 0,
+                ':item_id' => $itemId,
+            ]);
+            $itChk = $stmtItemChk->fetch(PDO::FETCH_ASSOC);
+            $itLabel = $itChk ? "{$itChk['name']} ({$itChk['code']})" : "Item #{$itemId}";
+
+            if (!$itChk || !(int)$itChk['is_active']) {
+                $errors[] = "Bahan baku {$itLabel} berstatus non-aktif dan tidak dapat dikeluarkan.";
+                continue;
+            }
+            if ($qty > (float)$itChk['qty_avail']) {
+                $errors[] = "Kuantitas pengeluaran {$itLabel} (" . formatNumber($qty, 2) . ") melebihi stok tersedia di gudang (" . formatNumber((float)$itChk['qty_avail'], 2) . ").";
+                continue;
+            }
+
+            // Cek batch/lot kedaluwarsa atau gagal QC jika batch tercatat di goods_receipt_items
+            if ($lot !== '') {
+                $stmtLotChk = $db->prepare("
+                    SELECT gri.expiry_date, qc.result AS qc_result
+                    FROM goods_receipt_items gri
+                    LEFT JOIN qc_inspections qc ON gri.qc_inspection_id = qc.id
+                    WHERE gri.item_id = :item_id AND gri.batch_number = :lot
+                    ORDER BY gri.id DESC
+                    LIMIT 1
+                ");
+                $stmtLotChk->execute([':item_id' => $itemId, ':lot' => $lot]);
+                $lotInfo = $stmtLotChk->fetch(PDO::FETCH_ASSOC);
+                if ($lotInfo) {
+                    if (!empty($lotInfo['expiry_date']) && $lotInfo['expiry_date'] < $issueDate) {
+                        $errors[] = "Batch {$lot} untuk {$itLabel} telah kedaluwarsa pada {$lotInfo['expiry_date']} dan tidak dapat digunakan.";
+                        continue;
+                    }
+                    if (!empty($lotInfo['qc_result']) && $lotInfo['qc_result'] === 'fail') {
+                        $errors[] = "Batch {$lot} untuk {$itLabel} berstatus Gagal QC (Fail) dan tidak dapat dikeluarkan.";
+                        continue;
+                    }
+                }
+            }
+
             $validIssues[] = [
                 'pm_id'     => $pmId,
                 'item_id'   => $itemId,
@@ -99,7 +155,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
         }
     }
 
-    if (empty($validIssues)) {
+    if (empty($validIssues) && empty($errors)) {
         $errors[] = 'Minimal satu bahan baku dengan kuantitas lebih dari 0 harus dikeluarkan.';
     }
 
@@ -376,9 +432,15 @@ include __DIR__ . '/../../includes/header.php';
         <a href="index.php?page=production/orders" class="btn btn-secondary" style="font-size: 13px; font-weight: 600;">
             &laquo; Kembali ke SPK
         </a>
-        <a href="index.php?page=production/material_issues&tab=issue" class="btn btn-primary" style="background: #EE2726; border-color: #EE2726; font-size: 13px; font-weight: 700;">
-            + Buat Pengeluaran Bahan
-        </a>
+        <?php if ($activeTab === 'issue'): ?>
+            <button type="button" id="btn-focus-issue-form" class="btn btn-primary" style="background: #EE2726; border-color: #EE2726; font-size: 13px; font-weight: 700;">
+                + Buat Pengeluaran Bahan
+            </button>
+        <?php else: ?>
+            <a href="index.php?page=production/material_issues&tab=issue&open_form=1" class="btn btn-primary" style="background: #EE2726; border-color: #EE2726; font-size: 13px; font-weight: 700;">
+                + Buat Pengeluaran Bahan
+            </a>
+        <?php endif; ?>
     </div>
 </div>
 
@@ -418,7 +480,7 @@ include __DIR__ . '/../../includes/header.php';
 <?php if ($activeTab === 'issue'): ?>
     
     <!-- Pilih Production Order -->
-    <div class="card" style="margin-bottom: 20px;">
+    <div id="section-material-issue-form" class="card" style="margin-bottom: 20px;">
         <div class="card-header" style="background: #f8fafc; padding: 12px 18px;">
             <span class="card-title" style="font-size: 13.5px; font-weight: 700; color: #1e293b;">
                 Langkah 1: Pilih Perintah Produksi (SPK) yang Memerlukan Bahan
@@ -429,7 +491,7 @@ include __DIR__ . '/../../includes/header.php';
                 <input type="hidden" name="page" value="production/material_issues">
                 <input type="hidden" name="tab" value="issue">
                 <div style="flex: 1;">
-                    <select name="pdo_id" class="form-control" style="font-size: 13.5px; font-weight: 600;" onchange="this.form.submit()">
+                    <select id="select-pdo-issue" name="pdo_id" class="form-control" style="font-size: 13.5px; font-weight: 600;" onchange="this.form.submit()">
                         <option value="">-- Pilih SPK yang Membutuhkan Bahan Baku --</option>
                         <?php foreach ($openOrders as $oo): ?>
                             <option value="<?= $oo['id'] ?>" <?= ($selectedPdo && $selectedPdo['id'] == $oo['id']) ? 'selected' : '' ?>>
@@ -471,11 +533,11 @@ include __DIR__ . '/../../includes/header.php';
         </div>
 
         <!-- Form Pengeluaran Bahan -->
-        <form action="index.php?page=production/material_issues&tab=issue&pdo_id=<?= $selectedPdo['id'] ?>" method="POST">
+        <form id="form-material-issue" action="index.php?page=production/material_issues&tab=issue&pdo_id=<?= $selectedPdo['id'] ?>" method="POST">
             <?= csrfField() ?>
             <input type="hidden" name="production_order_id" value="<?= $selectedPdo['id'] ?>">
 
-            <div class="card" style="border-radius: 10px; overflow: hidden; margin-bottom: 24px;">
+            <div id="card-material-issue-items" class="card" style="border-radius: 10px; overflow: hidden; margin-bottom: 24px;">
                 <div class="card-header" style="background: #f8fafc; padding: 14px 18px; display: flex; justify-content: space-between; align-items: center;">
                     <span class="card-title" style="font-size: 14px; font-weight: 700; color: #1e293b;">
                         Daftar Rincian Bahan Baku yang Dikeluarkan (Material Issue Slip)
@@ -556,7 +618,13 @@ include __DIR__ . '/../../includes/header.php';
                         * Pemotongan stok gudang dan pencatatan saldo WIP akan dilakukan secara otomatis dan berimbang.
                     </div>
                     <div style="display: flex; gap: 8px;">
-                        <button type="submit" name="submit_material_issue" value="1" class="btn btn-primary" style="background: #EE2726; border-color: #EE2726; font-weight: 700; padding: 10px 22px; font-size: 13.5px; display: flex; align-items: center; gap: 6px;">
+                        <button type="submit" name="submit_material_issue" value="1" class="btn btn-primary"
+                                data-confirm="Apakah Anda yakin akan memproses pengeluaran bahan baku ini? Stok gudang akan dipotong secara atomik, saldo WIP bertambah, dan jurnal akuntansi akan dicatat."
+                                data-confirm-title="Konfirmasi Pengeluaran Bahan"
+                                data-confirm-object="SPK: <?= e($selectedPdo['po_number']) ?> — <?= e($selectedPdo['product_name']) ?>"
+                                data-confirm-variant="primary"
+                                data-confirm-btn="Ya, Proses &amp; Potong Stok"
+                                style="background: #EE2726; border-color: #EE2726; font-weight: 700; padding: 10px 22px; font-size: 13.5px; display: flex; align-items: center; gap: 6px;">
                             <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
                             Proses Pengeluaran &amp; Potong Stok
                         </button>
@@ -675,14 +743,14 @@ include __DIR__ . '/../../includes/header.php';
 <?php endif; ?>
 
 <!-- MODAL DETAIL MATERIAL ISSUE -->
-<div class="modal fade" id="modalDetailMi" tabindex="-1" role="dialog" style="display:none; background:rgba(0,0,0,0.5);">
-    <div class="modal-dialog" role="document" style="max-width: 650px; margin: 40px auto;">
+<div class="modal-backdrop" id="modalDetailMi" tabindex="-1" role="dialog" style="display:none; z-index:9990;">
+    <div class="modal-dialog" role="document" style="max-width: 650px;">
         <div class="modal-content" style="border-radius: 10px; overflow: hidden;">
             <div class="modal-header" style="background: #f8fafc; border-bottom: 1px solid #e2e8f0; padding: 14px 18px; display: flex; justify-content: space-between; align-items: center;">
                 <h5 class="modal-title" style="font-size: 15px; font-weight: 700; margin: 0; color: #0f172a;">
                     Bukti Bon Pengeluaran: <span id="detailNum" style="color: #EE2726;"></span>
                 </h5>
-                <button type="button" class="close" onclick="closeDetailModal();">&times;</button>
+                <button type="button" class="modal-close" data-modal-close aria-label="Tutup">&times;</button>
             </div>
             <div class="modal-body" style="padding: 18px;">
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 13px; margin-bottom: 16px; background: #f8fafc; padding: 12px; border-radius: 6px;">
@@ -709,19 +777,19 @@ include __DIR__ . '/../../includes/header.php';
             </div>
             <div class="modal-footer" style="background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 12px 18px; display: flex; justify-content: space-between;">
                 <button type="button" class="btn btn-secondary" onclick="window.print();" style="font-size: 12px;">Cetak Bon (Print)</button>
-                <button type="button" class="btn btn-secondary" onclick="closeDetailModal();" style="font-size: 12px;">Tutup</button>
+                <button type="button" class="btn btn-secondary" data-modal-close style="font-size: 12px;">Tutup</button>
             </div>
         </div>
     </div>
 </div>
 
 <!-- MODAL CANCEL MATERIAL ISSUE -->
-<div class="modal fade" id="modalCancelMi" tabindex="-1" role="dialog" style="display:none; background:rgba(0,0,0,0.5);">
-    <div class="modal-dialog" role="document" style="max-width: 440px; margin: 80px auto;">
+<div class="modal-backdrop" id="modalCancelMi" tabindex="-1" role="dialog" style="display:none; z-index:9990;">
+    <div class="modal-dialog modal-sm" role="document" style="max-width: 440px;">
         <div class="modal-content" style="border-radius: 10px; overflow: hidden;">
             <div class="modal-header" style="background: #fef2f2; border-bottom: 1px solid #fecaca; padding: 14px 18px;">
                 <h5 class="modal-title" style="font-size: 15px; font-weight: 700; margin: 0; color: #991b1b;">Konfirmasi Pembatalan Bon</h5>
-                <button type="button" class="close" onclick="closeCancelModal();">&times;</button>
+                <button type="button" class="modal-close" data-modal-close aria-label="Tutup">&times;</button>
             </div>
             <form action="index.php?page=production/material_issues" method="POST">
                 <?= csrfField() ?>
@@ -737,7 +805,7 @@ include __DIR__ . '/../../includes/header.php';
                     </div>
                 </div>
                 <div class="modal-footer" style="background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 12px 18px;">
-                    <button type="button" class="btn btn-secondary" onclick="closeCancelModal();">Tutup</button>
+                    <button type="button" class="btn btn-secondary" data-modal-close>Tutup</button>
                     <button type="submit" class="btn btn-danger" style="font-weight: 700;">Batalkan &amp; Restock Bahan</button>
                 </div>
             </form>
@@ -746,14 +814,42 @@ include __DIR__ . '/../../includes/header.php';
 </div>
 
 <script>
-function closeDetailModal() {
-    document.getElementById('modalDetailMi').style.display = 'none';
-}
-function closeCancelModal() {
-    document.getElementById('modalCancelMi').style.display = 'none';
+function focusMaterialIssueForm(showNotice) {
+    var section = document.getElementById('section-material-issue-form');
+    var formCard = document.getElementById('card-material-issue-items');
+    var target = formCard || section;
+    if (section) {
+        section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    if (target) {
+        target.classList.remove('sia-highlight-pulse');
+        void target.offsetWidth;
+        target.classList.add('sia-highlight-pulse');
+    }
+    var spkSel = document.getElementById('select-pdo-issue');
+    if (spkSel && !spkSel.value) {
+        spkSel.focus();
+    } else if (formCard) {
+        var firstQty = formCard.querySelector('input[name="qty_issue[]"], input[name="issue_date"]');
+        if (firstQty) firstQty.focus();
+    }
+    if (showNotice && typeof window.siaToast === 'function') {
+        window.siaToast('info', 'Formulir Pengeluaran Bahan siap diisi. Periksa SPK, batch/lot, dan kuantitas bahan.');
+    }
 }
 
 document.addEventListener('DOMContentLoaded', function() {
+    var openBtn = document.getElementById('btn-focus-issue-form');
+    if (openBtn) {
+        openBtn.addEventListener('click', function() {
+            focusMaterialIssueForm(true);
+        });
+    }
+
+    if (window.location.search.indexOf('open_form=1') !== -1) {
+        setTimeout(function() { focusMaterialIssueForm(true); }, 150);
+    }
+
     document.querySelectorAll('.btn-detail-mi').forEach(function(btn) {
         btn.addEventListener('click', function() {
             document.getElementById('detailNum').textContent = this.dataset.num;
@@ -783,7 +879,11 @@ document.addEventListener('DOMContentLoaded', function() {
                 });
             }
 
-            document.getElementById('modalDetailMi').style.display = 'block';
+            if (typeof window.openModal === 'function') {
+                window.openModal('modalDetailMi');
+            } else {
+                document.getElementById('modalDetailMi').style.display = 'flex';
+            }
         });
     });
 
@@ -791,7 +891,11 @@ document.addEventListener('DOMContentLoaded', function() {
         btn.addEventListener('click', function() {
             document.getElementById('cancelMiId').value = this.dataset.id;
             document.getElementById('cancelMiNum').textContent = this.dataset.num;
-            document.getElementById('modalCancelMi').style.display = 'block';
+            if (typeof window.openModal === 'function') {
+                window.openModal('modalCancelMi');
+            } else {
+                document.getElementById('modalCancelMi').style.display = 'flex';
+            }
         });
     });
 });

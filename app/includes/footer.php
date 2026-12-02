@@ -12,6 +12,30 @@
     </div>
 </div>
 
+<!-- Global Toast Notification Container -->
+<div id="sia-toast-container" aria-live="polite" aria-atomic="true"></div>
+
+<!-- Global Reusable Internal Confirmation Modal (z-index 9998, below Auto Logout 9999) -->
+<div id="sia-confirm-modal" class="modal-backdrop" style="display:none; z-index:9998;" role="dialog" aria-modal="true" aria-labelledby="sia-confirm-title">
+    <div class="modal-dialog modal-sm" style="max-width:460px;">
+        <div class="modal-header" id="sia-confirm-header" style="background:#FFF2F2; border-bottom:1px solid #fecaca;">
+            <h3 class="modal-title" id="sia-confirm-title" style="color:#b91c1c; font-size:15px;">Konfirmasi Tindakan</h3>
+            <button type="button" class="modal-close" id="sia-confirm-close-x" aria-label="Tutup">&times;</button>
+        </div>
+        <div class="modal-body" style="padding:18px 20px;">
+            <div id="sia-confirm-object-box" style="display:none; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:13px; color:#0f172a;">
+                <div style="font-size:11px; color:#64748b; text-transform:uppercase; font-weight:600; margin-bottom:2px;">Objek / Transaksi</div>
+                <div id="sia-confirm-object" style="font-weight:700;"></div>
+            </div>
+            <p id="sia-confirm-message" style="margin:0; font-size:13.5px; color:#334155; line-height:1.55;"></p>
+        </div>
+        <div class="modal-footer" style="display:flex; justify-content:flex-end; gap:8px; padding:12px 20px; border-top:1px solid #e2e8f0; background:#f8fafc;">
+            <button type="button" class="btn btn-secondary btn-sm" id="sia-confirm-cancel">Batal</button>
+            <button type="button" class="btn btn-primary btn-sm" id="sia-confirm-ok" style="min-width:110px;">Konfirmasi</button>
+        </div>
+    </div>
+</div>
+
 <?php if (function_exists('isLoggedIn') && !empty($_SESSION['user_id'])): ?>
 <!-- Auto-Logout Inactivity Warning Modal -->
 <div id="modal-session-timeout" class="modal-backdrop" style="display:none; z-index:9999;">

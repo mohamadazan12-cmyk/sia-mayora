@@ -261,7 +261,7 @@ include __DIR__ . '/../../includes/header.php';
                                 <?= csrfField() ?>
                                 <input type="hidden" name="action" value="issue_materials">
                                 <input type="hidden" name="mr_id" value="<?= (int)$m['id'] ?>">
-                                <button type="submit" onclick="return confirm('Keluarkan bahan baku dari stok gudang dan bukukan ke jurnal WIP?');" class="btn btn-sm btn-primary" style="background: #15803d; color: #fff; font-size: 11px; padding: 5px 10px; border-radius: 4px; border: none; cursor: pointer;">
+                                <button type="submit" data-confirm="Keluarkan bahan baku dari stok gudang dan bukukan ke jurnal WIP?" data-confirm-title="Konfirmasi Tindakan" class="btn btn-sm btn-primary" style="background: #15803d; color: #fff; font-size: 11px; padding: 5px 10px; border-radius: 4px; border: none; cursor: pointer;">
                                     📦 Keluarkan Bahan
                                 </button>
                             </form>

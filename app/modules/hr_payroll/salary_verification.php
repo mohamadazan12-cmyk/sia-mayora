@@ -201,7 +201,7 @@ include __DIR__ . '/../../includes/header.php';
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
         <h3 style="margin:0; font-size:13px; font-weight:700;">Rincian Daftar Gaji Karyawan</h3>
         <?php if ($menungguCount > 0 && hasRole(['Administrator', 'admin', 'Supervisor / Manajer', 'manager', 'manajer'])): ?>
-            <form method="post" onsubmit="return confirm('Yakin ingin memverifikasi dan menyetujui SELURUH <?= $menungguCount ?> data gaji di periode ini?');">
+            <form method="post" data-confirm="Yakin ingin memverifikasi dan menyetujui SELURUH <?= $menungguCount ?> data gaji di periode ini?" data-confirm-title="Konfirmasi Tindakan">
                 <?= csrfField() ?>
                 <input type="hidden" name="aksi" value="setujui_semua">
                 <button type="submit" class="btn-sm btn-ok" style="padding:7px 16px;">
@@ -249,7 +249,7 @@ include __DIR__ . '/../../includes/header.php';
                         <?php if (in_array($d['status'], ['draft', 'calculated', 'rejected'])): ?>
                             <?php if (hasRole(['Administrator', 'admin', 'Supervisor / Manajer', 'manager', 'manajer'])): ?>
                                 <div class="act-btns" style="justify-content:center;">
-                                    <form method="post" style="display:inline;" onsubmit="return confirm('Verifikasi gaji untuk <?= e(addslashes($d['employee_name'])) ?>?');">
+                                    <form method="post" style="display:inline;" data-confirm="Verifikasi gaji untuk <?= e(addslashes($d['employee_name'])) ?>?" data-confirm-title="Konfirmasi Tindakan">
                                         <?= csrfField() ?>
                                         <input type="hidden" name="aksi" value="setujui">
                                         <input type="hidden" name="id_penggajian" value="<?= $d['id'] ?>">

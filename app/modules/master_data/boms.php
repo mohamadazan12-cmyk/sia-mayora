@@ -539,7 +539,7 @@ include __DIR__ . '/../../includes/header.php';
                             </a>
 
                             <!-- Toggle Status Trigger -->
-                            <form action="index.php?page=master_data/boms&id=<?= $selectedBom['id'] ?>" method="POST" style="display:inline;" onsubmit="return confirm('Apakah Anda yakin ingin <?= $selectedBom['is_active'] ? 'menonaktifkan' : 'mengaktifkan' ?> formula BOM ini?');">
+                            <form action="index.php?page=master_data/boms&id=<?= $selectedBom['id'] ?>" method="POST" style="display:inline;" data-confirm="Apakah Anda yakin ingin <?= $selectedBom['is_active'] ? 'menonaktifkan' : 'mengaktifkan' ?> formula BOM ini?" data-confirm-title="Konfirmasi Tindakan">
                                 <?= csrfField() ?>
                                 <input type="hidden" name="action" value="toggle_bom_status">
                                 <input type="hidden" name="bom_id" value="<?= $selectedBom['id'] ?>">
@@ -603,7 +603,7 @@ include __DIR__ . '/../../includes/header.php';
                                                         <button type="button" class="btn btn-sm btn-outline-primary" onclick="openModal('modal-edit-bom-item-<?= $bc['id'] ?>')" title="Edit Kebutuhan">
                                                             ✏️
                                                         </button>
-                                                        <form action="index.php?page=master_data/boms&id=<?= $selectedBomId ?>" method="POST" style="display:inline;" onsubmit="return confirm('Hapus komponen <?= e(addslashes($bc['item_name'])) ?> dari formula?');">
+                                                        <form action="index.php?page=master_data/boms&id=<?= $selectedBomId ?>" method="POST" style="display:inline;" data-confirm="Hapus komponen <?= e(addslashes($bc['item_name'])) ?> dari formula?" data-confirm-title="Konfirmasi Tindakan">
                                                             <?= csrfField() ?>
                                                             <input type="hidden" name="action" value="delete_bom_item">
                                                             <input type="hidden" name="bom_item_id" value="<?= $bc['id'] ?>">

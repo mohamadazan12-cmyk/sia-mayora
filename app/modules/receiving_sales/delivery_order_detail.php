@@ -445,7 +445,7 @@ include __DIR__ . '/../../includes/header.php';
                         </button>
                     </form>
 
-                    <form action="index.php?page=receiving_sales/delivery_order_detail&id=<?= $doId ?>" method="POST" style="display:inline;" onsubmit="return confirm('Pemberangkatan pesanan akan memotong stok fisik gudang secara atomik. Lanjutkan?');">
+                    <form action="index.php?page=receiving_sales/delivery_order_detail&id=<?= $doId ?>" method="POST" style="display:inline;" data-confirm="Pemberangkatan pesanan akan memotong stok fisik gudang secara atomik. Lanjutkan?" data-confirm-title="Konfirmasi Tindakan">
                         <?= csrfField() ?>
                         <input type="hidden" name="action" value="ship_order">
                         <button type="submit" class="btn btn-primary">
@@ -453,7 +453,7 @@ include __DIR__ . '/../../includes/header.php';
                         </button>
                     </form>
                 <?php elseif ($do['status'] === 'packed'): ?>
-                    <form action="index.php?page=receiving_sales/delivery_order_detail&id=<?= $doId ?>" method="POST" style="display:inline;" onsubmit="return confirm('Pemberangkatan pesanan akan memotong stok fisik gudang secara atomik. Lanjutkan?');">
+                    <form action="index.php?page=receiving_sales/delivery_order_detail&id=<?= $doId ?>" method="POST" style="display:inline;" data-confirm="Pemberangkatan pesanan akan memotong stok fisik gudang secara atomik. Lanjutkan?" data-confirm-title="Konfirmasi Tindakan">
                         <?= csrfField() ?>
                         <input type="hidden" name="action" value="ship_order">
                         <button type="submit" class="btn btn-primary">
@@ -494,7 +494,7 @@ include __DIR__ . '/../../includes/header.php';
                 <?php endif; ?>
 
                 <?php if ($do['status'] === 'draft'): ?>
-                    <form action="index.php?page=receiving_sales/delivery_order_detail&id=<?= $doId ?>" method="POST" style="display:inline;" onsubmit="return confirm('Hapus draf Surat Jalan ini secara permanen?');">
+                    <form action="index.php?page=receiving_sales/delivery_order_detail&id=<?= $doId ?>" method="POST" style="display:inline;" data-confirm="Hapus draf Surat Jalan ini secara permanen?" data-confirm-title="Konfirmasi Tindakan">
                         <?= csrfField() ?>
                         <input type="hidden" name="action" value="delete_do">
                         <button type="submit" class="btn btn-secondary btn-sm" style="color:var(--danger); border-color:var(--danger);">

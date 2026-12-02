@@ -262,7 +262,7 @@ include __DIR__ . '/../../includes/header.php';
         </a>
         <?php if (hasRole(['Administrator', 'HR / Payroll', 'admin', 'hr'])): ?>
             <?php if ($emp['status'] === 'active'): ?>
-                <form action="index.php?page=hr_payroll/employee_detail&id=<?= $empId ?>" method="POST" style="margin:0;" onsubmit="return confirm('Nonaktifkan status karyawan ini? Karyawan non-aktif tidak akan diikutsertakan dalam kalkulasi payroll bulan berikutnya.');">
+                <form action="index.php?page=hr_payroll/employee_detail&id=<?= $empId ?>" method="POST" style="margin:0;" data-confirm="Nonaktifkan status karyawan ini? Karyawan non-aktif tidak akan diikutsertakan dalam kalkulasi payroll bulan berikutnya." data-confirm-title="Konfirmasi Tindakan">
                     <?= csrfField() ?>
                     <input type="hidden" name="action_toggle_status" value="1">
                     <input type="hidden" name="new_status" value="inactive">
@@ -271,7 +271,7 @@ include __DIR__ . '/../../includes/header.php';
                     </button>
                 </form>
             <?php else: ?>
-                <form action="index.php?page=hr_payroll/employee_detail&id=<?= $empId ?>" method="POST" style="margin:0;" onsubmit="return confirm('Aktifkan kembali status karyawan ini?');">
+                <form action="index.php?page=hr_payroll/employee_detail&id=<?= $empId ?>" method="POST" style="margin:0;" data-confirm="Aktifkan kembali status karyawan ini?" data-confirm-title="Konfirmasi Tindakan">
                     <?= csrfField() ?>
                     <input type="hidden" name="action_toggle_status" value="1">
                     <input type="hidden" name="new_status" value="active">

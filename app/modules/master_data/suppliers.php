@@ -768,7 +768,7 @@ include __DIR__ . '/../../includes/header.php';
                                         </a>
 
                                         <!-- Toggle Status Trigger -->
-                                        <form action="index.php?page=master_data/suppliers" method="POST" style="display:inline;" onsubmit="return confirm('Apakah Anda yakin ingin <?= $s['is_active'] ? 'menonaktifkan' : 'mengaktifkan' ?> pemasok <?= e(addslashes($s['name'])) ?>?');">
+                                        <form action="index.php?page=master_data/suppliers" method="POST" style="display:inline;" data-confirm="Apakah Anda yakin ingin <?= $s['is_active'] ? 'menonaktifkan' : 'mengaktifkan' ?> pemasok <?= e(addslashes($s['name'])) ?>?" data-confirm-title="Konfirmasi Tindakan">
                                             <?= csrfField() ?>
                                             <input type="hidden" name="action" value="toggle_status">
                                             <input type="hidden" name="supplier_id" value="<?= $s['id'] ?>">

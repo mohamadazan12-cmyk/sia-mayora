@@ -495,7 +495,7 @@ include __DIR__ . '/../../includes/header.php';
                             <td class="text-center">
                                 <div class="btn-group">
                                     <!-- Detail Modal Trigger -->
-                                    <button type="button" class="btn btn-sm btn-secondary" onclick="openModal('modal-detail-item-<?= $it['id'] ?>')" title="Lihat Rincian Barang">
+                                    <button type="button" class="btn btn-sm btn-secondary" data-modal-target="modal-detail-item-<?= $it['id'] ?>" title="Lihat Rincian Barang">
                                         👁️ Detail
                                     </button>
 
@@ -504,9 +504,16 @@ include __DIR__ . '/../../includes/header.php';
                                         <a href="index.php?page=master_data/items&edit_id=<?= $it['id'] ?>" class="btn btn-sm btn-outline-primary" title="Edit Data Barang">
                                             ✏️ Edit
                                         </a>
+                                    <?php endif; ?>
 
-                                        <!-- Toggle Status Trigger -->
-                                        <form action="index.php?page=master_data/items" method="POST" style="display:inline;" onsubmit="return confirm('Apakah Anda yakin ingin <?= $it['is_active'] ? 'menonaktifkan' : 'mengaktifkan' ?> barang <?= e(addslashes($it['name'])) ?>?');">
+                                    <!-- Toggle Status Trigger -->
+                                    <?php if (hasRole(['Administrator', 'admin', 'gudang', 'pembelian', 'purchasing'])): ?>
+                                        <form action="index.php?page=master_data/items" method="POST" style="display:inline;"
+                                              data-confirm="Apakah Anda yakin ingin <?= $it['is_active'] ? 'menonaktifkan' : 'mengaktifkan kembali' ?> barang ini? <?= $it['is_active'] ? 'Barang non-aktif tidak dapat dipilih pada transaksi baru, namun data historis tetap terjaga.' : 'Barang akan kembali tersedia untuk transaksi operasional.' ?>"
+                                              data-confirm-title="<?= $it['is_active'] ? 'Konfirmasi Nonaktifkan Barang' : 'Konfirmasi Aktifkan Barang' ?>"
+                                              data-confirm-object="<?= e($it['code'] . ' — ' . $it['name']) ?>"
+                                              data-confirm-variant="<?= $it['is_active'] ? 'warning' : 'primary' ?>"
+                                              data-confirm-btn="<?= $it['is_active'] ? 'Ya, Nonaktifkan' : 'Ya, Aktifkan' ?>">
                                             <?= csrfField() ?>
                                             <input type="hidden" name="action" value="toggle_status">
                                             <input type="hidden" name="item_id" value="<?= $it['id'] ?>">
@@ -514,13 +521,13 @@ include __DIR__ . '/../../includes/header.php';
                                                 <?= $it['is_active'] ? '⏸️' : '▶️' ?>
                                             </button>
                                         </form>
+                                    <?php endif; ?>
 
-                                        <!-- Delete Trigger -->
-                                        <?php if (hasRole(['Administrator', 'admin', 'gudang'])): ?>
-                                            <button type="button" class="btn btn-sm btn-outline-danger" onclick="openModal('modal-delete-item-<?= $it['id'] ?>')" title="Hapus Barang">
-                                                🗑️
-                                            </button>
-                                        <?php endif; ?>
+                                    <!-- Delete Trigger -->
+                                    <?php if (hasRole(['Administrator', 'admin', 'gudang'])): ?>
+                                        <button type="button" class="btn btn-sm btn-outline-danger" data-modal-target="modal-delete-item-<?= $it['id'] ?>" title="Hapus Barang">
+                                            🗑️
+                                        </button>
                                     <?php endif; ?>
                                 </div>
                             </td>

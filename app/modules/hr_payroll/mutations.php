@@ -293,7 +293,7 @@ include __DIR__ . '/../../includes/header.php';
                         <?php if ($d['status'] === 'Menunggu'): ?>
                             <?php if (hasRole(['Administrator', 'admin', 'Supervisor / Manajer', 'manager', 'manajer'])): ?>
                                 <div class="act-btns" style="justify-content:center;">
-                                    <form method="post" style="display:inline;" onsubmit="return confirm('Yakin ingin menyetujui mutasi karyawan ini? Master personalia akan langsung diperbarui.');">
+                                    <form method="post" style="display:inline;" data-confirm="Yakin ingin menyetujui mutasi karyawan ini? Master personalia akan langsung diperbarui." data-confirm-title="Konfirmasi Tindakan">
                                         <?= csrfField() ?>
                                         <input type="hidden" name="action" value="setujui">
                                         <input type="hidden" name="id_mutasi" value="<?= $d['id'] ?>">

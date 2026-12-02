@@ -209,7 +209,7 @@ include __DIR__ . '/../../includes/header.php';
                                     </button>
                                 <?php endif; ?>
                                 <?php if ($pr['status'] === 'draft'): ?>
-                                    <form action="index.php?page=expenditure_procurement/pr" method="POST" style="display:inline;" onsubmit="return confirm('Hapus draf PR <?= e($pr['pr_number']) ?>?');">
+                                    <form action="index.php?page=expenditure_procurement/pr" method="POST" style="display:inline;" data-confirm="Hapus draf PR <?= e($pr['pr_number']) ?>?" data-confirm-title="Konfirmasi Tindakan">
                                         <?= csrfField() ?>
                                         <input type="hidden" name="action" value="delete_pr">
                                         <input type="hidden" name="pr_id" value="<?= $pr['id'] ?>">

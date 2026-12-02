@@ -433,7 +433,7 @@ include __DIR__ . '/../../includes/header.php';
                 <h2 class="card-title" style="color:#b91c1c;">Pembatalan Faktur Penjualan</h2>
             </div>
             <div class="card-body">
-                <form action="index.php?page=receiving_sales/invoice_detail&id=<?= $invId ?>" method="POST" style="display:flex; gap:15px; align-items:flex-end;" onsubmit="return confirm('Apakah Anda yakin ingin membatalkan Faktur Penjualan ini? Jurnal piutang terkait akan dibalik otomatis.');">
+                <form action="index.php?page=receiving_sales/invoice_detail&id=<?= $invId ?>" method="POST" style="display:flex; gap:15px; align-items:flex-end;" data-confirm="Apakah Anda yakin ingin membatalkan Faktur Penjualan ini? Jurnal piutang terkait akan dibalik otomatis." data-confirm-title="Konfirmasi Tindakan">
                     <?= csrfField() ?>
                     <input type="hidden" name="action_cancel" value="1">
                     <div class="form-group" style="flex:1; margin-bottom:0;">
