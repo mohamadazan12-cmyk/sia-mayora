@@ -50,6 +50,15 @@ class NotificationService {
             'manajer'                     => 'manager',
             'supervisor / manajer'        => 'manager',
             'supervisor/manajer'          => 'manager',
+            'karyawan'                    => 'karyawan',
+            'atasan'                      => 'atasan',
+            'atasan langsung'             => 'atasan',
+            'payroll'                     => 'payroll',
+            'staff payroll'               => 'payroll',
+            'akuntansi'                   => 'akuntansi',
+            'staff akuntansi'             => 'akuntansi',
+            'umum_it'                     => 'umum_it',
+            'bagian umum/it'              => 'umum_it',
         ];
         return $map[$r] ?? $r;
     }
@@ -78,6 +87,16 @@ class NotificationService {
             $aliases = ['gudang', 'warehouse', 'Petugas Gudang'];
         } elseif ($norm === 'qc') {
             $aliases = ['qc', 'qa', 'Petugas QC'];
+        } elseif ($norm === 'karyawan') {
+            $aliases = ['karyawan', 'Karyawan'];
+        } elseif ($norm === 'atasan') {
+            $aliases = ['atasan', 'Atasan Langsung'];
+        } elseif ($norm === 'payroll') {
+            $aliases = ['payroll', 'Staff Payroll'];
+        } elseif ($norm === 'akuntansi') {
+            $aliases = ['akuntansi', 'Staff Akuntansi'];
+        } elseif ($norm === 'umum_it') {
+            $aliases = ['umum_it', 'Bagian Umum/IT'];
         }
         return array_values(array_unique($aliases));
     }
@@ -421,40 +440,65 @@ class NotificationService {
 
         // 4. Leave / Overtime Requests with status 'pending'
         $lvs = $pdo->query("
-            SELECT lo.id, lo.request_number, lo.request_type, e.full_name as emp_name
+            SELECT lo.id, lo.request_number, lo.request_type, e.full_name as emp_name,
+                   sup.user_id AS supervisor_user_id
             FROM leave_overtime_requests lo
             JOIN employees e ON lo.employee_id = e.id
+            LEFT JOIN employees sup ON e.supervisor_id = sup.id
             WHERE lo.status = 'pending'
         ")->fetchAll(PDO::FETCH_ASSOC);
 
         foreach ($lvs as $lv) {
-            $labelType = ($lv['request_type'] === 'leave' || $lv['request_type'] === 'cuti') ? 'Cuti' : 'Lembur';
-            // Manager notification
-            $chkMgr = $pdo->prepare("SELECT id FROM notifications WHERE ref_type = 'leave_overtime' AND ref_id = ? AND role_code = 'manager' LIMIT 1");
-            $chkMgr->execute([$lv['id']]);
-            if (!$chkMgr->fetch()) {
-                self::create([
-                    'user_id'   => null,
-                    'role_code' => 'manager',
-                    'title'     => "Pengajuan {$labelType}: {$lv['emp_name']}",
-                    'message'   => "Permohonan {$labelType} ({$lv['request_number']}) dari {$lv['emp_name']} menunggu persetujuan Manajer.",
-                    'type'      => 'info',
-                    'category'  => 'hr',
-                    'link'      => 'index.php?page=hr_payroll/leave_overtime',
-                    'ref_type'  => 'leave_overtime',
-                    'ref_id'    => (int)$lv['id'],
-                ]);
-                $createdCount++;
+            $labelType = ($lv['request_type'] === 'leave' || $lv['request_type'] === 'cuti')
+                ? 'Cuti'
+                : ($lv['request_type'] === 'izin' ? 'Izin' : 'Lembur');
+
+            // Notify assigned supervisor user if mapped, otherwise manager
+            if (!empty($lv['supervisor_user_id'])) {
+                $chkSup = $pdo->prepare("SELECT id FROM notifications WHERE ref_type = 'leave_overtime' AND ref_id = ? AND user_id = ? LIMIT 1");
+                $chkSup->execute([$lv['id'], (int)$lv['supervisor_user_id']]);
+                if (!$chkSup->fetch()) {
+                    self::create([
+                        'user_id'   => (int)$lv['supervisor_user_id'],
+                        'role_code' => null,
+                        'title'     => "Pengajuan {$labelType}: {$lv['emp_name']}",
+                        'message'   => "Permohonan {$labelType} ({$lv['request_number']}) dari {$lv['emp_name']} menunggu persetujuan Atasan Langsung.",
+                        'type'      => 'info',
+                        'category'  => 'hr',
+                        'link'      => 'index.php?page=hr_payroll/leave_overtime',
+                        'ref_type'  => 'leave_overtime',
+                        'ref_id'    => (int)$lv['id'],
+                    ]);
+                    $createdCount++;
+                }
+            } else {
+                $chkMgr = $pdo->prepare("SELECT id FROM notifications WHERE ref_type = 'leave_overtime' AND ref_id = ? AND role_code = 'manager' LIMIT 1");
+                $chkMgr->execute([$lv['id']]);
+                if (!$chkMgr->fetch()) {
+                    self::create([
+                        'user_id'   => null,
+                        'role_code' => 'manager',
+                        'title'     => "Pengajuan {$labelType}: {$lv['emp_name']}",
+                        'message'   => "Permohonan {$labelType} ({$lv['request_number']}) dari {$lv['emp_name']} menunggu persetujuan.",
+                        'type'      => 'info',
+                        'category'  => 'hr',
+                        'link'      => 'index.php?page=hr_payroll/leave_overtime',
+                        'ref_type'  => 'leave_overtime',
+                        'ref_id'    => (int)$lv['id'],
+                    ]);
+                    $createdCount++;
+                }
             }
-            // HR notification
+
+            // HR notification for monitoring
             $chkHr = $pdo->prepare("SELECT id FROM notifications WHERE ref_type = 'leave_overtime' AND ref_id = ? AND role_code = 'hr' LIMIT 1");
             $chkHr->execute([$lv['id']]);
             if (!$chkHr->fetch()) {
                 self::create([
                     'user_id'   => null,
                     'role_code' => 'hr',
-                    'title'     => "Pengajuan {$labelType}: {$lv['emp_name']}",
-                    'message'   => "Permohonan {$labelType} ({$lv['request_number']}) dari {$lv['emp_name']} perlu diverifikasi berkasnya.",
+                    'title'     => "Pemantauan {$labelType}: {$lv['emp_name']}",
+                    'message'   => "Permohonan {$labelType} ({$lv['request_number']}) dari {$lv['emp_name']} sedang menunggu persetujuan atasan.",
                     'type'      => 'info',
                     'category'  => 'hr',
                     'link'      => 'index.php?page=hr_payroll/leave_overtime',

@@ -112,6 +112,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_payroll_approv
                     $db
                 );
 
+                if (class_exists('NotificationService')) {
+                    NotificationService::resolveNotification('payroll_finance_approval', $periodId);
+                    NotificationService::create([
+                        'user_id'   => null,
+                        'role_code' => 'hr',
+                        'title'     => "Payroll Disetujui Finance: {$period['period_code']}",
+                        'message'   => "Anggaran payroll {$period['period_code']} telah disetujui Finance Manager dan jurnal akrual telah diposting.",
+                        'type'      => 'success',
+                        'category'  => 'hr',
+                        'link'      => "index.php?page=hr_payroll/approvals",
+                        'ref_type'  => 'payroll_approved',
+                        'ref_id'    => $periodId,
+                    ]);
+                    NotificationService::create([
+                        'user_id'   => null,
+                        'role_code' => 'payroll',
+                        'title'     => "Payroll Disetujui Finance: {$period['period_code']}",
+                        'message'   => "Anggaran payroll {$period['period_code']} telah disetujui Finance Manager.",
+                        'type'      => 'success',
+                        'category'  => 'hr',
+                        'link'      => "index.php?page=hr_payroll/approvals",
+                        'ref_type'  => 'payroll_approved',
+                        'ref_id'    => $periodId,
+                    ]);
+                }
+
                 setFlash('success', "Payroll {$period['period_code']} berhasil disetujui Finance Manager dan jurnal akrual gaji telah diposting.");
 
             } elseif ($step === 'disburse') {
@@ -191,6 +217,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_payroll_approv
                     ]);
                 }
 
+                if (class_exists('NotificationService')) {
+                    $stmtSlipUsers = $db->prepare("SELECT e.user_id, ps.slip_number FROM payslips ps JOIN employees e ON ps.employee_id = e.id WHERE ps.payroll_period_id = :pid AND e.user_id IS NOT NULL");
+                    $stmtSlipUsers->execute([':pid' => $periodId]);
+                    foreach ($stmtSlipUsers->fetchAll() as $su) {
+                        NotificationService::create([
+                            'user_id'   => (int)$su['user_id'],
+                            'role_code' => null,
+                            'title'     => "Slip Gaji Diterbitkan: {$period['period_code']}",
+                            'message'   => "Slip gaji Anda ({$su['slip_number']}) untuk periode {$period['period_code']} telah diterbitkan dan dapat dilihat di menu Layanan Saya.",
+                            'type'      => 'success',
+                            'category'  => 'hr',
+                            'link'      => 'index.php?page=hr_payroll/my_payslip',
+                            'ref_type'  => 'payslip',
+                            'ref_id'    => $periodId,
+                        ]);
+                    }
+                }
+
                 setFlash('success', "Transfer payroll {$period['period_code']} sebesar " . formatRupiah($totalNet) . " berhasil dikonfirmasi! Slip gaji untuk " . count($empRecords) . " karyawan telah diterbitkan.");
             } elseif ($step === 'reverse') {
                 if (!hasRole(['Administrator', 'Finance/Treasury', 'Supervisor/Manajer', 'Supervisor / Manajer', 'admin', 'finance', 'manajer', 'manager'])) {
@@ -255,6 +299,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_payroll_approv
                 ':uid'   => $user['id'],
                 ':notes' => $notes,
             ]);
+
+            if (class_exists('NotificationService')) {
+                NotificationService::resolveNotification('payroll_finance_approval', $periodId);
+                NotificationService::create([
+                    'user_id'   => null,
+                    'role_code' => 'hr',
+                    'title'     => "Payroll Perlu Revisi: {$period['period_code']}",
+                    'message'   => "Payroll {$period['period_code']} dikembalikan Finance untuk revisi. Catatan: {$notes}",
+                    'type'      => 'danger',
+                    'category'  => 'hr',
+                    'link'      => "index.php?page=hr_payroll/payroll&period_id={$periodId}",
+                    'ref_type'  => 'payroll_revision',
+                    'ref_id'    => $periodId,
+                ]);
+                NotificationService::create([
+                    'user_id'   => null,
+                    'role_code' => 'payroll',
+                    'title'     => "Payroll Perlu Revisi: {$period['period_code']}",
+                    'message'   => "Payroll {$period['period_code']} dikembalikan Finance untuk revisi. Catatan: {$notes}",
+                    'type'      => 'danger',
+                    'category'  => 'hr',
+                    'link'      => "index.php?page=hr_payroll/payroll&period_id={$periodId}",
+                    'ref_type'  => 'payroll_revision',
+                    'ref_id'    => $periodId,
+                ]);
+            }
 
             setFlash('warning', "Payroll {$period['period_code']} dikembalikan ke HR untuk revisi. Catatan: {$notes}");
         }

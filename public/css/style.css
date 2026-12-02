@@ -647,12 +647,19 @@ table tr:hover td, .table tr:hover td {
 
 .btn-secondary {
     background: #ffffff;
-    border-color: #d1d5db;
-    color: #374151;
+    border: 1px solid #cbd5e1;
+    color: #1f2937;
 }
 .btn-secondary:hover {
-    background: #f9fafb;
-    border-color: #9ca3af;
+    background: #f1f5f9;
+    border-color: #94a3b8;
+    color: #111827;
+}
+.btn-secondary:focus,
+.btn-secondary:focus-visible {
+    outline: 2px solid var(--mayora-red);
+    outline-offset: 2px;
+    color: #111827;
 }
 
 .btn-success {
@@ -678,21 +685,19 @@ table tr:hover td, .table tr:hover td {
     font-size: 11px;
     height: auto;
     border-radius: 4px;
-    border: none;
     cursor: pointer;
     font-weight: 600;
-    color: #fff;
     transition: 0.15s;
     display: inline-flex;
     align-items: center;
     gap: 4px;
 }
 
-.btn-ok { background: #10b981; }
-.btn-ok:hover { background: #059669; }
+.btn-ok { background: #10b981; color: #fff; border: none; }
+.btn-ok:hover { background: #059669; color: #fff; }
 
-.btn-no { background: #ef4444; }
-.btn-no:hover { background: #dc2626; }
+.btn-no { background: #ef4444; color: #fff; border: none; }
+.btn-no:hover { background: #dc2626; color: #fff; }
 
 .act-btns {
     display: flex;

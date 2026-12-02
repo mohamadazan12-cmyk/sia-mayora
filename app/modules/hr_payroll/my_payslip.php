@@ -123,9 +123,18 @@ include __DIR__ . '/../../includes/header.php';
             <div class="text-muted" style="font-size:13px; margin-bottom:4px;">
                 <?= e($emp['position_name']) ?> &bull; <?= e($emp['department_name']) ?>
             </div>
-            <div class="text-muted" style="font-size:12px; margin-bottom:16px;">
+            <div class="text-muted" style="font-size:12px; margin-bottom:12px;">
                 No. Slip <?= e($slip['slip_number']) ?> &bull; Periode <?= e($monthNames[(int)$slip['period_month']] . ' ' . $slip['period_year']) ?>
                 <?php if ($emp['bank_name']): ?> &bull; <?= e($emp['bank_name']) ?> <?= e($emp['bank_account'] ?? '') ?><?php endif; ?>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:8px 12px; font-size:11.5px; color:#334155; margin-bottom:16px;">
+                <span>Hadir: <strong><?= (int)($record['days_present'] ?? 0) ?> hr</strong></span>
+                <span>Terlambat: <strong><?= (int)($record['days_late'] ?? 0) ?> hr</strong></span>
+                <span>Sakit: <strong><?= (int)($record['days_sick'] ?? 0) ?> hr</strong></span>
+                <span>Cuti Berbayar: <strong><?= (int)($record['days_leave_paid'] ?? 0) ?> hr</strong></span>
+                <span>Cuti Tdk Berbayar: <strong><?= (int)($record['days_leave_unpaid'] ?? 0) ?> hr</strong></span>
+                <span>Alpha: <strong><?= (int)($record['days_alpha'] ?? 0) ?> hr</strong></span>
+                <span>Lembur: <strong><?= (float)($record['approved_overtime_hours'] ?? 0) ?> jam</strong></span>
             </div>
 
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:20px;">

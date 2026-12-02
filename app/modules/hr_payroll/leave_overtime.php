@@ -9,76 +9,37 @@ $breadcrumbCategory = 'SDM & Penggajian';
 
 $db = getDbConnection();
 $user = currentUser();
+$myEmpId = currentEmployeeId();
+$roleCode = strtolower(trim((string)($user['role_code'] ?? '')));
+$isAdmin = ($roleCode === 'admin' || strcasecmp((string)($user['role_name'] ?? ''), 'Administrator') === 0);
+$isAtasan = in_array($roleCode, ['atasan', 'atasan langsung'], true);
+$isManager = in_array($roleCode, ['manager', 'manajer'], true);
+$isHr = in_array($roleCode, ['hr', 'hrd', 'hr / payroll'], true);
+$canDecide = $isAdmin || $isAtasan || $isManager;
 
 $typeFilter = trim($_GET['type'] ?? '');
 $statusFilter = trim($_GET['status'] ?? '');
 
-// Handle Create Request
+// Helper: cek apakah atasan berwenang memproses pengajuan karyawan ini
+$canDecideForEmployee = function(array $req) use ($isAdmin, $isManager, $isAtasan, $myEmpId): bool {
+    if ($myEmpId !== null && (int)$req['employee_id'] === (int)$myEmpId) {
+        return false; // Tidak boleh menyetujui/menolak pengajuan sendiri
+    }
+    if ($isAdmin || $isManager) {
+        return true;
+    }
+    if ($isAtasan) {
+        return $myEmpId !== null && (int)($req['supervisor_id'] ?? 0) === (int)$myEmpId;
+    }
+    return false;
+};
+
+// Handle Create Request (disabled for on-behalf-of others; redirect employees to Layanan Saya)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_create_request'])) {
     requireCsrf();
-
-    $empId = (int)($_POST['employee_id'] ?? 0);
-    if (($user['role_code'] ?? '') !== 'admin') {
-    $empId = (int)currentEmployeeId(); // selain admin hanya boleh untuk diri sendiri
-    }
-    $reqType = trim($_POST['request_type'] ?? 'cuti');
-    $startDate = trim($_POST['start_date'] ?? date('Y-m-d'));
-    $endDate = trim($_POST['end_date'] ?? $startDate);
-    $hours = (float)($_POST['hours'] ?? 0);
-    $reason = trim($_POST['reason'] ?? '');
-
-    if ($empId <= 0 || empty($startDate) || empty($reason)) {
-        setFlash('error', 'Karyawan, tanggal, dan alasan pengajuan wajib diisi.');
-        header('Location: index.php?page=hr_payroll/leave_overtime');
-        exit;
-    }
-
-    try {
-        $yearMonth = date('Ym', strtotime($startDate));
-        $prefix = ($reqType === 'cuti' ? 'CUTI-' : 'LMB-') . $yearMonth;
-        $stmtLast = $db->prepare("SELECT request_number FROM leave_overtime_requests WHERE request_number LIKE :pfx ORDER BY id DESC LIMIT 1");
-        $stmtLast->execute([':pfx' => $prefix . '-%']);
-        $lastReq = $stmtLast->fetchColumn();
-        $seq = 1;
-        if ($lastReq) {
-            $parts = explode('-', $lastReq);
-            $seq = (int)end($parts) + 1;
-        }
-        $reqNumber = sprintf('%s-%04d', $prefix, $seq);
-
-        $stmtIns = $db->prepare("
-            INSERT INTO leave_overtime_requests 
-            (request_number, employee_id, request_type, start_date, end_date, hours, reason, status, created_by, created_at)
-            VALUES 
-            (:r_num, :emp_id, :r_type, :s_date, :e_date, :hrs, :reason, 'pending', :uid, NOW())
-        ");
-        $stmtIns->execute([
-            ':r_num'   => $reqNumber,
-            ':emp_id'  => $empId,
-            ':r_type'  => $reqType,
-            ':s_date'  => $startDate,
-            ':e_date'  => $endDate,
-            ':hrs'     => ($reqType === 'lembur' ? $hours : 0),
-            ':reason'  => $reason,
-            ':uid'     => $user['id'],
-        ]);
-        $reqId = $db->lastInsertId();
-
-        ApprovalService::submit('leave_overtime', $reqId, $reqNumber, "Pengajuan {$reqType} {$reqNumber}: {$reason}", $db);
-        logAudit($user['id'], 'create_leave_overtime_request', 'leave_overtime_requests', $reqId, null, [
-            'request_number' => $reqNumber,
-            'type'           => $reqType,
-            'employee_id'    => $empId,
-        ]);
-
-        setFlash('success', "Pengajuan {$reqType} {$reqNumber} berhasil dikirim dan menunggu persetujuan atasan/HR.");
-        header('Location: index.php?page=hr_payroll/leave_overtime');
-        exit;
-    } catch (Exception $e) {
-        setFlash('error', 'Gagal membuat pengajuan: ' . $e->getMessage());
-        header('Location: index.php?page=hr_payroll/leave_overtime');
-        exit;
-    }
+    setFlash('warning', 'Pengajuan cuti, izin, dan lembur wajib diajukan oleh karyawan yang bersangkutan melalui menu Layanan Saya.');
+    header('Location: index.php?page=hr_payroll/my_requests');
+    exit;
 }
 
 // Handle Approval / Rejection by Supervisor or HR
@@ -98,19 +59,47 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_decide_request
     try {
         $db->beginTransaction();
 
-        $stmtReq = $db->prepare("SELECT * FROM leave_overtime_requests WHERE id = :id FOR UPDATE");
+        $stmtReq = $db->prepare("
+            SELECT lot.*, e.supervisor_id, e.user_id AS emp_user_id, e.full_name AS emp_name
+            FROM leave_overtime_requests lot
+            JOIN employees e ON lot.employee_id = e.id
+            WHERE lot.id = :id
+            FOR UPDATE
+        ");
         $stmtReq->execute([':id' => $reqId]);
         $req = $stmtReq->fetch();
-
-        if ($req && currentEmployeeId() !== null && (int)$req['employee_id'] === currentEmployeeId()) {
-            throw new Exception('Anda tidak dapat menyetujui atau menolak pengajuan Anda sendiri.');
-        }
 
         if (!$req || $req['status'] !== 'pending') {
             throw new Exception('Permintaan tidak ditemukan atau sudah diproses.');
         }
 
+        if ($myEmpId !== null && (int)$req['employee_id'] === (int)$myEmpId) {
+            throw new Exception('Anda tidak dapat menyetujui atau menolak pengajuan Anda sendiri.');
+        }
+
+        if (!$canDecideForEmployee($req)) {
+            throw new Exception('Anda hanya berwenang memproses pengajuan karyawan yang menjadi bawahan langsung Anda.');
+        }
+
+        $labelType = ($req['request_type'] === 'cuti') ? 'Cuti' : ($req['request_type'] === 'izin' ? 'Izin' : 'Lembur');
+
         if ($decision === 'approved') {
+            // Cegah approval pada periode payroll yang sudah ditutup / disetujui
+            $stmtClosed = $db->prepare("
+                SELECT pp.period_code
+                FROM payroll_periods pp
+                JOIN payroll_records pr ON pr.payroll_period_id = pp.id
+                WHERE pr.employee_id = :eid
+                  AND :req_date BETWEEN pp.start_date AND pp.end_date
+                  AND pp.status IN ('approved', 'transferred', 'closed')
+                LIMIT 1
+            ");
+            $stmtClosed->execute([':eid' => $req['employee_id'], ':req_date' => $req['start_date']]);
+            $closedPeriod = $stmtClosed->fetchColumn();
+            if ($closedPeriod) {
+                throw new Exception("Pengajuan tidak dapat disetujui langsung karena periode payroll {$closedPeriod} sudah disetujui/ditutup. Gunakan prosedur koreksi payroll.");
+            }
+
             $db->prepare("
                 UPDATE leave_overtime_requests 
                 SET status = 'approved', decided_by = :uid, decided_at = NOW(), decision_notes = :notes, updated_at = NOW(), updated_by = :uid
@@ -121,45 +110,114 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_decide_request
                 ':id'    => $reqId,
             ]);
 
-            // Sync with attendance_records:
-                if (in_array($req['request_type'], ['cuti', 'izin'], true)) {
-                // Mark attendance ('cuti' atau 'izin') for the date range
+            // Sync with attendance_records tanpa menimpa presensi aktual (check_in / hadir)
+            if (in_array($req['request_type'], ['cuti', 'izin'], true)) {
                 $cur = strtotime($req['start_date']);
                 $end = strtotime($req['end_date']);
                 while ($cur <= $end) {
                     $dStr = date('Y-m-d', $cur);
-                    $db->prepare("
-                        INSERT INTO attendance_records (employee_id, attendance_date, status, notes, created_by, created_at)
-                        VALUES (:emp_id, :att_date, :att_status, :notes, :uid, NOW())
-                        ON DUPLICATE KEY UPDATE status = :att_status2, notes = CONCAT_WS(' | ', notes, 'Pengajuan disetujui'), updated_at = NOW()
-                    ")->execute([
-                        ':emp_id'     => $req['employee_id'],
-                        ':att_date'   => $dStr,
-                        ':att_status' => $req['request_type'],   // 'cuti' atau 'izin'
-                        ':att_status2' => $req['request_type'],
-                        ':notes'      => ucfirst($req['request_type']) . " disetujui ({$req['request_number']})",
-                        ':uid'        => $user['id'],
-                    ]);
+                    $stmtAttExist = $db->prepare("SELECT id, status, check_in, check_out FROM attendance_records WHERE employee_id = :eid AND attendance_date = :dt LIMIT 1");
+                    $stmtAttExist->execute([':eid' => $req['employee_id'], ':dt' => $dStr]);
+                    $attExist = $stmtAttExist->fetch();
+                    $noteTag = ucfirst($req['request_type']) . " disetujui ({$req['request_number']})";
+                    if (!$attExist) {
+                        $db->prepare("
+                            INSERT INTO attendance_records (employee_id, attendance_date, status, notes, created_by, created_at)
+                            VALUES (:emp_id, :att_date, :att_status, :notes, :uid, NOW())
+                        ")->execute([
+                            ':emp_id'     => $req['employee_id'],
+                            ':att_date'   => $dStr,
+                            ':att_status' => $req['request_type'],
+                            ':notes'      => $noteTag,
+                            ':uid'        => $user['id'],
+                        ]);
+                    } elseif (empty($attExist['check_in']) && empty($attExist['check_out']) && $attExist['status'] !== 'hadir') {
+                        $db->prepare("
+                            UPDATE attendance_records
+                            SET status = :att_status, notes = CONCAT_WS(' | ', NULLIF(notes,''), :notes), updated_at = NOW(), updated_by = :uid
+                            WHERE id = :id
+                        ")->execute([
+                            ':att_status' => $req['request_type'],
+                            ':notes'      => $noteTag,
+                            ':uid'        => $user['id'],
+                            ':id'         => $attExist['id'],
+                        ]);
+                    } else {
+                        // Presensi aktual (hadir/check-in) tidak ditimpa, hanya dicatat pada catatan
+                        $db->prepare("
+                            UPDATE attendance_records
+                            SET notes = CONCAT_WS(' | ', NULLIF(notes,''), :notes), updated_at = NOW(), updated_by = :uid
+                            WHERE id = :id
+                        ")->execute([
+                            ':notes' => "Catatan: {$noteTag} (presensi aktual dipertahankan)",
+                            ':uid'   => $user['id'],
+                            ':id'    => $attExist['id'],
+                        ]);
+                    }
                     $cur = strtotime('+1 day', $cur);
                 }
             } elseif ($req['request_type'] === 'lembur') {
-                // Add overtime hours to attendance_records for start_date
-                $db->prepare("
-                    INSERT INTO attendance_records (employee_id, attendance_date, status, overtime_hours, notes, created_by, created_at)
-                    VALUES (:emp_id, :att_date, 'hadir', :ot, :notes, :uid, NOW())
-                    ON DUPLICATE KEY UPDATE overtime_hours = overtime_hours + :ot2, notes = CONCAT_WS(' | ', notes, 'Lembur disetujui'), updated_at = NOW()
-                ")->execute([
-                    ':emp_id'   => $req['employee_id'],
-                    ':att_date' => $req['start_date'],
-                    ':ot'       => $req['hours'],
-                    ':ot2'      => $req['hours'],
-                    ':notes'    => "Lembur disetujui ({$req['request_number']})",
-                    ':uid'      => $user['id'],
-                ]);
+                $noteTag = "Lembur disetujui ({$req['request_number']})";
+                $stmtAttExist = $db->prepare("SELECT id, notes FROM attendance_records WHERE employee_id = :eid AND attendance_date = :dt LIMIT 1");
+                $stmtAttExist->execute([':eid' => $req['employee_id'], ':dt' => $req['start_date']]);
+                $attExist = $stmtAttExist->fetch();
+                if (!$attExist) {
+                    $db->prepare("
+                        INSERT INTO attendance_records (employee_id, attendance_date, status, overtime_hours, notes, created_by, created_at)
+                        VALUES (:emp_id, :att_date, 'hadir', :ot, :notes, :uid, NOW())
+                    ")->execute([
+                        ':emp_id'   => $req['employee_id'],
+                        ':att_date' => $req['start_date'],
+                        ':ot'       => $req['hours'],
+                        ':notes'    => $noteTag,
+                        ':uid'      => $user['id'],
+                    ]);
+                } elseif (strpos((string)($attExist['notes'] ?? ''), $req['request_number']) === false) {
+                    $db->prepare("
+                        UPDATE attendance_records
+                        SET overtime_hours = overtime_hours + :ot,
+                            notes = CONCAT_WS(' | ', NULLIF(notes,''), :notes),
+                            updated_at = NOW(),
+                            updated_by = :uid
+                        WHERE id = :id
+                    ")->execute([
+                        ':ot'    => $req['hours'],
+                        ':notes' => $noteTag,
+                        ':uid'   => $user['id'],
+                        ':id'    => $attExist['id'],
+                    ]);
+                }
             }
 
             ApprovalService::approve('leave_overtime', $reqId, $req['request_number'], $user['id'], $notes ?: 'Disetujui', $db);
-            setFlash('success', "Pengajuan {$req['request_number']} berhasil disetujui dan telah disinkronkan ke rekap presensi.");
+            if (class_exists('NotificationService')) {
+                NotificationService::resolveNotification('leave_overtime', $reqId);
+                if (!empty($req['emp_user_id'])) {
+                    NotificationService::create([
+                        'user_id'   => (int)$req['emp_user_id'],
+                        'role_code' => null,
+                        'title'     => "{$labelType} Disetujui: {$req['request_number']}",
+                        'message'   => "Pengajuan {$labelType} Anda ({$req['request_number']}) telah disetujui atasan dan diteruskan ke HRD untuk verifikasi administrasi.",
+                        'type'      => 'success',
+                        'category'  => 'hr',
+                        'link'      => 'index.php?page=hr_payroll/my_requests',
+                        'ref_type'  => 'leave_overtime',
+                        'ref_id'    => $reqId,
+                    ]);
+                }
+                NotificationService::create([
+                    'user_id'   => null,
+                    'role_code' => 'hr',
+                    'title'     => "Verifikasi HRD: {$labelType} {$req['emp_name']}",
+                    'message'   => "Pengajuan {$labelType} ({$req['request_number']}) telah disetujui atasan dan menunggu verifikasi administrasi HRD.",
+                    'type'      => 'info',
+                    'category'  => 'hr',
+                    'link'      => 'index.php?page=hr_payroll/leave_overtime',
+                    'ref_type'  => 'leave_overtime_hr',
+                    'ref_id'    => $reqId,
+                ]);
+            }
+            setFlash('success', "Pengajuan {$req['request_number']} berhasil disetujui dan diteruskan ke HRD untuk verifikasi.");
         } else {
             if (empty($notes)) {
                 throw new Exception('Alasan penolakan pengajuan wajib diisi.');
@@ -175,6 +233,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_decide_request
             ]);
 
             ApprovalService::reject('leave_overtime', $reqId, $req['request_number'], $user['id'], $notes, $db);
+            if (class_exists('NotificationService')) {
+                NotificationService::resolveNotification('leave_overtime', $reqId);
+                if (!empty($req['emp_user_id'])) {
+                    NotificationService::create([
+                        'user_id'   => (int)$req['emp_user_id'],
+                        'role_code' => null,
+                        'title'     => "{$labelType} Ditolak: {$req['request_number']}",
+                        'message'   => "Pengajuan {$labelType} Anda ({$req['request_number']}) ditolak. Alasan: {$notes}",
+                        'type'      => 'danger',
+                        'category'  => 'hr',
+                        'link'      => 'index.php?page=hr_payroll/my_requests',
+                        'ref_type'  => 'leave_overtime',
+                        'ref_id'    => $reqId,
+                    ]);
+                }
+            }
             setFlash('warning', "Pengajuan {$req['request_number']} ditolak.");
         }
 
@@ -187,6 +261,61 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_decide_request
         header('Location: index.php?page=hr_payroll/leave_overtime');
         exit;
     }
+}
+
+// Handle HRD Administrative Verification
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_hr_verify_request'])) {
+    requireCsrf();
+    if (!$isHr && !$isAdmin) {
+        setFlash('error', 'Hanya HRD yang berwenang melakukan verifikasi administrasi pengajuan.');
+        header('Location: index.php?page=hr_payroll/leave_overtime');
+        exit;
+    }
+    $reqId = (int)($_POST['request_id'] ?? 0);
+    $hrNotes = trim($_POST['hr_verification_notes'] ?? '');
+    try {
+        $stmtReq = $db->prepare("SELECT lot.*, e.user_id AS emp_user_id, e.full_name AS emp_name FROM leave_overtime_requests lot JOIN employees e ON lot.employee_id = e.id WHERE lot.id = :id LIMIT 1");
+        $stmtReq->execute([':id' => $reqId]);
+        $req = $stmtReq->fetch();
+        if (!$req || $req['status'] !== 'approved') {
+            throw new Exception('Hanya pengajuan yang sudah disetujui atasan yang dapat diverifikasi HRD.');
+        }
+        $db->prepare("
+            UPDATE leave_overtime_requests
+            SET hr_verified_by = :uid, hr_verified_at = NOW(), hr_verification_notes = :notes, updated_at = NOW(), updated_by = :uid2
+            WHERE id = :id
+        ")->execute([
+            ':uid'   => $user['id'],
+            ':notes' => $hrNotes ?: 'Terverifikasi administrasi HRD',
+            ':uid2'  => $user['id'],
+            ':id'    => $reqId,
+        ]);
+        logAudit($user['id'], 'verify_leave_overtime_request', 'leave_overtime_requests', $reqId, null, [
+            'request_number' => $req['request_number'],
+            'notes'          => $hrNotes ?: 'Terverifikasi administrasi HRD',
+        ]);
+        if (class_exists('NotificationService')) {
+            NotificationService::resolveNotification('leave_overtime_hr', $reqId);
+            if (!empty($req['emp_user_id'])) {
+                NotificationService::create([
+                    'user_id'   => (int)$req['emp_user_id'],
+                    'role_code' => null,
+                    'title'     => "Verifikasi HRD Selesai: {$req['request_number']}",
+                    'message'   => "Pengajuan {$req['request_number']} telah diverifikasi secara administratif oleh HRD dan siap masuk rekap payroll.",
+                    'type'      => 'success',
+                    'category'  => 'hr',
+                    'link'      => 'index.php?page=hr_payroll/my_requests',
+                    'ref_type'  => 'leave_overtime_hr_done',
+                    'ref_id'    => $reqId,
+                ]);
+            }
+        }
+        setFlash('success', "Pengajuan {$req['request_number']} berhasil diverifikasi secara administratif oleh HRD.");
+    } catch (Exception $e) {
+        setFlash('error', $e->getMessage());
+    }
+    header('Location: index.php?page=hr_payroll/leave_overtime');
+    exit;
 }
 
 // Handle Cancel Request (by Requester, Supervisor, or HR)
@@ -205,7 +334,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel_request
     try {
         $db->beginTransaction();
 
-        $stmtReq = $db->prepare("SELECT * FROM leave_overtime_requests WHERE id = :id FOR UPDATE");
+        $stmtReq = $db->prepare("SELECT lot.*, e.supervisor_id FROM leave_overtime_requests lot JOIN employees e ON lot.employee_id = e.id WHERE lot.id = :id FOR UPDATE");
         $stmtReq->execute([':id' => $reqId]);
         $req = $stmtReq->fetch();
 
@@ -214,7 +343,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel_request
         }
 
         // Check permission
-        $canCancel = hasRole(['Administrator', 'Supervisor/Manajer', 'Supervisor / Manajer', 'Atasan Langsung', 'admin', 'atasan', 'manajer', 'manager']) || ($req['created_by'] == $user['id']);
+        $canCancel = $canDecideForEmployee($req) || ($req['created_by'] == $user['id']);
         if (!$canCancel) {
             throw new Exception('Anda tidak memiliki izin untuk membatalkan pengajuan ini.');
         }
@@ -315,6 +444,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel_request
 $where = ['1=1'];
 $params = [];
 
+if ($isAtasan && !$isAdmin && !$isManager && !$isHr) {
+    // Atasan Langsung hanya melihat pengajuan bawahan langsungnya
+    if ($myEmpId) {
+        $where[] = 'e.supervisor_id = :sup_emp_id';
+        $params[':sup_emp_id'] = (int)$myEmpId;
+    } else {
+        $where[] = '1=0';
+    }
+}
+
 if ($typeFilter !== '') {
     $where[] = 'lot.request_type = :type';
     $params[':type'] = $typeFilter;
@@ -327,23 +466,22 @@ if ($statusFilter !== '') {
 $whereSql = implode(' AND ', $where);
 
 $stmtList = $db->prepare("
-    SELECT lot.*, e.code AS employee_code, e.full_name AS employee_name,
+    SELECT lot.*, e.code AS employee_code, e.full_name AS employee_name, e.supervisor_id,
            d.name AS department_name, p.name AS position_name,
-           ud.full_name AS approver_name, uc.full_name AS creator_name
+           ud.full_name AS approver_name, uc.full_name AS creator_name,
+           uh.full_name AS hr_verifier_name
     FROM leave_overtime_requests lot
     JOIN employees e ON lot.employee_id = e.id
     JOIN departments d ON e.department_id = d.id
     JOIN positions p ON e.position_id = p.id
     LEFT JOIN users ud ON lot.decided_by = ud.id
     LEFT JOIN users uc ON lot.created_by = uc.id
+    LEFT JOIN users uh ON lot.hr_verified_by = uh.id
     WHERE {$whereSql}
     ORDER BY lot.id DESC
 ");
 $stmtList->execute($params);
 $requests = $stmtList->fetchAll();
-
-// Active employees dropdown
-$employees = $db->query("SELECT id, code, full_name FROM employees WHERE status = 'active' ORDER BY full_name ASC")->fetchAll();
 
 include __DIR__ . '/../../includes/header.php';
 ?>
@@ -355,62 +493,15 @@ include __DIR__ . '/../../includes/header.php';
     </div>
 </div>
 
-<?php if (($user['role_code'] ?? '') === 'admin'): ?>
-<!-- Submit New Request Collapsible -->
-<div class="card mb-4">
-    <details>
-        <summary style="cursor:pointer; padding:15px 20px; font-weight:600; font-size:15px; color:#0284c7; background:#f8fafc; border-radius:6px; list-style:none; display:flex; justify-content:space-between; align-items:center;">
-            <span>+ Buat Permohonan Cuti / Lembur Baru</span>
-            <span class="btn btn-sm btn-primary">Buka Formulir Pengajuan &darr;</span>
-        </summary>
-        <div style="padding:20px; border-top:1px solid #e2e8f0;">
-            <form action="index.php?page=hr_payroll/leave_overtime" method="POST">
-                <?= csrfField() ?>
-                <input type="hidden" name="action_create_request" value="1">
-                <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:15px;">
-                    <div class="form-group">
-                        <label>Nama Karyawan *</label>
-                        <select name="employee_id" required>
-                            <option value="">-- Pilih Karyawan --</option>
-                            <?php foreach ($employees as $emp): ?>
-                                <option value="<?= $emp['id'] ?>"><?= e($emp['full_name']) ?> (<?= e($emp['code']) ?>)</option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-                    <div class="form-group">
-                        <label>Jenis Pengajuan *</label>
-                        <select name="request_type" required>
-                            <option value="cuti">Pengajuan Cuti / Izin Tidak Masuk</option>
-                            <option value="lembur">Surat Perintah Kerja Lembur (SPKL)</option>
-                        </select>
-                    </div>
-                    <div class="form-group">
-                        <label>Tanggal Mulai *</label>
-                        <input type="date" name="start_date" value="<?= date('Y-m-d') ?>" required>
-                    </div>
-                    <div class="form-group">
-                        <label>Tanggal Selesai (Khusus Cuti)</label>
-                        <input type="date" name="end_date" value="<?= date('Y-m-d') ?>">
-                    </div>
-                    <div class="form-group">
-                        <label>Jumlah Jam Lembur (Khusus Lembur)</label>
-                        <input type="number" step="0.5" min="0.5" max="12" name="hours" value="2" placeholder="Jumlah jam lembur">
-                    </div>
-                    <div class="form-group" style="grid-column: 1 / -1;">
-                        <label>Alasan Cuti / Penugasan Lembur *</label>
-                        <input type="text" name="reason" placeholder="Misal: Cuti tahunan urusan keluarga / Lembur target perakitan mesin CNC SPK-001" required>
-                    </div>
-                </div>
-                <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:15px;">
-                    <button type="submit" class="btn btn-primary">
-                        Kirim Pengajuan Cuti / Lembur &rarr;
-                    </button>
-                </div>
-            </form>
-        </div>
-    </details>
+<div class="alert alert-info mb-4" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+    <div>
+        <strong>Alur Resmi Pengajuan Cuti, Izin &amp; Lembur:</strong>
+        Karyawan mengajukan mandiri melalui <em>Layanan Saya</em> &rarr; Atasan Langsung menyetujui/menolak &rarr; HRD melakukan verifikasi administrasi &rarr; Presensi &amp; Payroll diperbarui otomatis.
+    </div>
+    <?php if ($myEmpId): ?>
+        <a href="index.php?page=hr_payroll/my_requests" class="btn btn-sm btn-primary">Ajukan untuk Diri Sendiri (Layanan Saya) &rarr;</a>
+    <?php endif; ?>
 </div>
-<?php endif; ?>
 
 <!-- Filter Bar -->
 <form action="index.php" method="GET" class="filter-bar">
@@ -498,7 +589,18 @@ include __DIR__ . '/../../includes/header.php';
                                         <small class="text-muted" style="display:block; margin-top:2px;">Catatan: <?= e($req['decision_notes']) ?></small>
                                     <?php endif; ?>
                                 </td>
-                                <td><?= statusBadge($req['status']) ?></td>
+                                <td>
+                                    <?= statusBadge($req['status']) ?>
+                                    <?php if ($req['status'] === 'approved'): ?>
+                                        <div style="margin-top:4px;">
+                                            <?php if (!empty($req['hr_verified_at'])): ?>
+                                                <span class="badge" style="background:#dcfce7; color:#15803d; font-size:10px;">HRD: Terverifikasi</span>
+                                            <?php else: ?>
+                                                <span class="badge" style="background:#fef3c7; color:#b45309; font-size:10px;">HRD: Menunggu Verifikasi</span>
+                                            <?php endif; ?>
+                                        </div>
+                                    <?php endif; ?>
+                                </td>
                                 <td class="text-center" style="white-space:nowrap;">
                                     <button type="button" class="btn btn-sm btn-secondary" onclick='openDetailModal(<?= json_encode([
                                         "request_number" => $req["request_number"],
@@ -519,10 +621,11 @@ include __DIR__ . '/../../includes/header.php';
                                         "decided_at"     => $req["decided_at"] ? formatDateTime($req["decided_at"]) : '-',
                                         "decision_notes" => $req["decision_notes"] ?: '-',
                                     ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)'>
-                                        👁️ Detail
+                                        Detail
                                     </button>
 
-<?php if ($req['status'] === 'pending' && hasRole(['Administrator', 'Supervisor/Manajer', 'Supervisor / Manajer', 'Atasan Langsung', 'admin', 'atasan', 'manajer', 'manager']) && (int)$req['employee_id'] !== (int)currentEmployeeId()): ?>                                        <details style="display:inline-block; text-align:left;">
+                                    <?php if ($req['status'] === 'pending' && $canDecideForEmployee($req)): ?>
+                                        <details style="display:inline-block; text-align:left;">
                                             <summary class="btn btn-sm btn-primary" style="cursor:pointer; list-style:none;">
                                                 Otorisasi &darr;
                                             </summary>
@@ -538,10 +641,10 @@ include __DIR__ . '/../../includes/header.php';
                                                     </div>
                                                     <div style="display:flex; gap:8px;">
                                                         <button type="submit" name="decision" value="approved" class="btn btn-sm btn-success" style="flex:1;">
-                                                            ✓ Setujui
+                                                            Setujui
                                                         </button>
                                                         <button type="submit" name="decision" value="rejected" class="btn btn-sm btn-danger" style="flex:1;">
-                                                            ✕ Tolak
+                                                            Tolak
                                                         </button>
                                                     </div>
                                                 </form>
@@ -549,9 +652,20 @@ include __DIR__ . '/../../includes/header.php';
                                         </details>
                                     <?php endif; ?>
 
+                                    <?php if ($req['status'] === 'approved' && empty($req['hr_verified_at']) && ($isHr || $isAdmin)): ?>
+                                        <form action="index.php?page=hr_payroll/leave_overtime" method="POST" style="display:inline;">
+                                            <?= csrfField() ?>
+                                            <input type="hidden" name="action_hr_verify_request" value="1">
+                                            <input type="hidden" name="request_id" value="<?= (int)$req['id'] ?>">
+                                            <button type="submit" class="btn btn-sm btn-success" title="Verifikasi Administrasi HRD untuk Payroll">
+                                                Verifikasi HRD
+                                            </button>
+                                        </form>
+                                    <?php endif; ?>
+
                                     <?php 
                                     $canCancelRow = in_array($req['status'], ['pending', 'approved']) && 
-                                                    (hasRole(['Administrator', 'Supervisor/Manajer', 'Supervisor / Manajer', 'Atasan Langsung', 'admin', 'atasan', 'manajer', 'manager']) || $req['created_by'] == $user['id']);
+                                                    ($canDecideForEmployee($req) || $req['created_by'] == $user['id']);
                                     ?>
                                     <?php if ($canCancelRow): ?>
                                         <button type="button" class="btn btn-sm btn-danger" onclick="openCancelModal(<?= (int)$req['id'] ?>, '<?= htmlspecialchars(addslashes($req['request_number'])) ?>', '<?= htmlspecialchars(addslashes($req['employee_name'])) ?>', '<?= $req['status'] ?>', '<?= $req['request_type'] ?>')">

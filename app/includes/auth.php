@@ -26,10 +26,66 @@ if (session_status() === PHP_SESSION_NONE && !headers_sent()) {
 }
 
 /**
+ * Get configured inactivity session timeout in seconds (default: 15 minutes / 900s).
+ * Checks SESSION_TIMEOUT_SECONDS (for testing) or payroll_policies.session_timeout_minutes.
+ */
+function getSessionTimeoutSeconds() {
+    static $cached = null;
+    if ($cached !== null) {
+        return $cached;
+    }
+    $envSec = $_ENV['SESSION_TIMEOUT_SECONDS'] ?? $_SERVER['SESSION_TIMEOUT_SECONDS'] ?? getenv('SESSION_TIMEOUT_SECONDS');
+    if ($envSec !== false && is_numeric($envSec) && (int)$envSec > 0) {
+        return $cached = (int)$envSec;
+    }
+    try {
+        $pdo = getDbConnection();
+        $mins = $pdo->query("SELECT session_timeout_minutes FROM payroll_policies WHERE is_active = 1 ORDER BY id ASC LIMIT 1")->fetchColumn();
+        if ($mins !== false && (int)$mins >= 1) {
+            return $cached = ((int)$mins * 60);
+        }
+    } catch (Throwable $e) {
+        // Fallback to default 15 minutes if table not yet migrated
+    }
+    return $cached = 900;
+}
+
+/**
+ * Validate session inactivity timeout on authenticated requests.
+ * Returns true if session is valid, false if timed out.
+ */
+function checkSessionTimeout($updateActivity = true) {
+    if (empty($_SESSION['user_id'])) {
+        return false;
+    }
+    $timeout = getSessionTimeoutSeconds();
+    $now = time();
+    if (!empty($_SESSION['last_activity']) && ($now - (int)$_SESSION['last_activity']) > $timeout) {
+        $uid = (int)$_SESSION['user_id'];
+        logAudit($uid, 'logout_timeout', 'users', $uid, null, 'Sesi berakhir otomatis karena tidak ada aktivitas (' . $timeout . ' detik)');
+        logoutUser(true);
+        if (session_status() === PHP_SESSION_NONE && !headers_sent()) {
+            session_start();
+        }
+        $_SESSION['flash_warning'] = 'Sesi Anda telah berakhir karena tidak ada aktivitas. Silakan masuk kembali.';
+        $_SESSION['session_timed_out'] = true;
+        return false;
+    }
+    if ($updateActivity) {
+        $_SESSION['last_activity'] = $now;
+    }
+    return true;
+}
+
+/**
  * Check if a user is currently logged in
  */
 function isLoggedIn() {
-    return !empty($_SESSION['user_id']);
+    if (empty($_SESSION['user_id'])) {
+        return false;
+    }
+    $isBg = (($_GET['page'] ?? '') === 'session_status') || !empty($_GET['_bg']);
+    return checkSessionTimeout(!$isBg);
 }
 
 /**
@@ -130,8 +186,12 @@ function hasRole($roles) {
  */
 function requireLogin() {
     if (!isLoggedIn()) {
-        $_SESSION['flash_error'] = 'Silakan masuk terlebih dahulu untuk mengakses halaman ini.';
-        $redirectUrl = 'index.php?page=login';
+        $timedOut = !empty($_SESSION['session_timed_out']);
+        unset($_SESSION['session_timed_out']);
+        if (!$timedOut) {
+            $_SESSION['flash_error'] = 'Silakan masuk terlebih dahulu untuk mengakses halaman ini.';
+        }
+        $redirectUrl = $timedOut ? 'index.php?page=login&timeout=1' : 'index.php?page=login';
         header("Location: {$redirectUrl}");
         exit;
     }
@@ -183,6 +243,8 @@ function loginUser($username, $password) {
         $_SESSION['role_id']   = $user['role_id'];
         $_SESSION['role_name'] = $user['role_name'];
         $_SESSION['role_code'] = $user['role_code'];
+        $_SESSION['last_activity'] = time();
+        unset($_SESSION['session_timed_out']);
 
         // Update last login
         $updateStmt = $db->prepare('UPDATE users SET last_login = NOW() WHERE id = :id');
@@ -201,8 +263,8 @@ function loginUser($username, $password) {
 /**
  * Log the current user out
  */
-function logoutUser() {
-    if (isLoggedIn()) {
+function logoutUser($skipAudit = false) {
+    if (!$skipAudit && !empty($_SESSION['user_id'])) {
         $userId = $_SESSION['user_id'];
         logAudit($userId, 'logout', 'users', $userId, null, 'Pengguna keluar dari sistem');
     }
@@ -214,7 +276,9 @@ function logoutUser() {
             $params["secure"], $params["httponly"]
         );
     }
-    session_destroy();
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_destroy();
+    }
 }
 
 /**
