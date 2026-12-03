@@ -38,16 +38,55 @@ if (!$invoice) {
     exit;
 }
 
-// Fetch Invoice Items
+// Fetch Invoice Items (fallback to DO items / SO items if sales_invoice_items is empty for historical records)
 $stmtItems = $db->prepare("
-    SELECT sii.*, i.name AS item_name, i.code AS item_code, u.name AS unit_name
+    SELECT sii.*, i.name AS item_name, i.code AS item_code, COALESCE(u.name, 'unit') AS unit_name
     FROM sales_invoice_items sii
     JOIN items i ON sii.item_id = i.id
     LEFT JOIN units u ON i.unit_id = u.id
     WHERE sii.sales_invoice_id = :id
+    ORDER BY sii.id ASC
 ");
 $stmtItems->execute([':id' => $invId]);
 $invoiceItems = $stmtItems->fetchAll();
+$itemsSourceNote = '';
+
+if (empty($invoiceItems) && !empty($invoice['delivery_order_id'])) {
+    $stmtDoItems = $db->prepare("
+        SELECT doi.item_id, doi.qty_shipped AS qty,
+               COALESCE(soi.unit_price, i.selling_price, 0) AS unit_price,
+               ROUND(doi.qty_shipped * COALESCE(soi.unit_price, i.selling_price, 0), 2) AS subtotal,
+               i.name AS item_name, i.code AS item_code, COALESCE(u.name, 'unit') AS unit_name
+        FROM delivery_order_items doi
+        JOIN items i ON doi.item_id = i.id
+        LEFT JOIN units u ON i.unit_id = u.id
+        LEFT JOIN sales_order_items soi ON doi.sales_order_item_id = soi.id
+        WHERE doi.delivery_order_id = :do_id
+        ORDER BY doi.id ASC
+    ");
+    $stmtDoItems->execute([':do_id' => $invoice['delivery_order_id']]);
+    $invoiceItems = $stmtDoItems->fetchAll();
+    if (!empty($invoiceItems)) {
+        $itemsSourceNote = 'Rincian barang ditampilkan dari referensi Surat Jalan (DO: ' . $invoice['do_number'] . ').';
+    }
+}
+
+if (empty($invoiceItems) && !empty($invoice['sales_order_id'])) {
+    $stmtSoItems = $db->prepare("
+        SELECT soi.item_id, soi.qty_ordered AS qty, soi.unit_price, soi.subtotal,
+               i.name AS item_name, i.code AS item_code, COALESCE(u.name, 'unit') AS unit_name
+        FROM sales_order_items soi
+        JOIN items i ON soi.item_id = i.id
+        LEFT JOIN units u ON i.unit_id = u.id
+        WHERE soi.sales_order_id = :so_id
+        ORDER BY soi.id ASC
+    ");
+    $stmtSoItems->execute([':so_id' => $invoice['sales_order_id']]);
+    $invoiceItems = $stmtSoItems->fetchAll();
+    if (!empty($invoiceItems)) {
+        $itemsSourceNote = 'Rincian barang ditampilkan dari referensi Sales Order (SO: ' . $invoice['so_number'] . ').';
+    }
+}
 
 // Fetch Payment Allocations
 $stmtAlloc = $db->prepare("
@@ -59,6 +98,28 @@ $stmtAlloc = $db->prepare("
 ");
 $stmtAlloc->execute([':id' => $invId]);
 $allocations = $stmtAlloc->fetchAll();
+
+$todayDate = date('Y-m-d');
+$validPaidSum = 0.0;
+$hasFutureReceipt = false;
+foreach ($allocations as $al) {
+    if ($al['receipt_status'] !== 'cancelled') {
+        if ($al['receipt_date'] > $todayDate) {
+            $hasFutureReceipt = true;
+        } else {
+            $validPaidSum += (float)$al['allocated_amount'];
+        }
+    }
+}
+$effectivePaidStatus = $invoice['status'];
+if ($invoice['status'] === 'paid' && ($validPaidSum + 0.01) < (float)$invoice['total_amount']) {
+    $effectivePaidStatus = ($validPaidSum > 0) ? 'partially_paid' : (($invoice['due_date'] < $todayDate) ? 'overdue' : 'issued');
+}
+
+$termsDays = isset($invoice['payment_terms_days']) && (int)$invoice['payment_terms_days'] > 0 ? (int)$invoice['payment_terms_days'] : 30;
+$computedDueDate = date('Y-m-d', strtotime($invoice['invoice_date'] . " + {$termsDays} days"));
+$displayDueDate = $invoice['due_date'] ?: $computedDueDate;
+$customerPhoneDisplay = trim((string)($invoice['customer_phone'] ?? ''));
 
 // Fetch Related Accounting Journal Entry
 $stmtJe = $db->prepare("
@@ -132,7 +193,7 @@ include __DIR__ . '/../../includes/header.php';
         <div style="text-align:right;">
             <h3 style="margin:0; font-size:18px; color:#0f172a;"><?= e($invoice['invoice_number']) ?></h3>
             <div>Tgl Faktur: <?= formatDate($invoice['invoice_date']) ?></div>
-            <div>Jatuh Tempo: <strong><?= formatDate($invoice['due_date']) ?></strong></div>
+            <div>Jatuh Tempo: <strong><?= formatDate($displayDueDate) ?></strong></div>
             <?php if ($invoice['tax_invoice_number']): ?>
                 <div style="font-size:12px;">No Seri Faktur Pajak: <?= e($invoice['tax_invoice_number']) ?></div>
             <?php endif; ?>
@@ -146,14 +207,14 @@ include __DIR__ . '/../../includes/header.php';
                 <span style="font-size:15px; font-weight:bold;"><?= e($invoice['customer_name']) ?></span><br>
                 Kode: <?= e($invoice['customer_code']) ?><br>
                 <?= nl2br(e($invoice['customer_address'])) ?><br>
-                Telepon: <?= e($invoice['customer_phone'] ?: '-') ?>
+                Telepon: <?= $customerPhoneDisplay !== '' ? e($customerPhoneDisplay) : 'Belum tersedia di master pelanggan' ?>
             </td>
             <td style="width:45%; vertical-align:top;">
                 <strong>Referensi Dokumen &amp; Termin:</strong><br>
                 No. Sales Order: <?= e($invoice['so_number'] ?: '-') ?><br>
                 No. Surat Jalan (DO): <?= e($invoice['do_number'] ?: '-') ?><br>
-                Syarat Pembayaran: Net <?= (int)($invoice['payment_terms_days'] ?? 30) ?> Hari<br>
-                Status Pembayaran: <?= strtoupper($invoice['status']) ?>
+                Syarat Pembayaran: Net <?= $termsDays ?> Hari<br>
+                Status Pembayaran: <?= strtoupper($effectivePaidStatus) ?>
             </td>
         </tr>
     </table>
@@ -249,22 +310,29 @@ include __DIR__ . '/../../includes/header.php';
     <div class="card mb-4">
         <div class="card-header" style="display:flex; justify-content:space-between; align-items:center;">
             <h2 class="card-title">Rincian Dokumen Tagihan</h2>
-            <div><?= statusBadge($invoice['status']) ?></div>
+            <div><?= statusBadge($effectivePaidStatus) ?></div>
         </div>
         <div class="card-body">
+            <?php if ($hasFutureReceipt || $effectivePaidStatus !== $invoice['status']): ?>
+                <div class="alert alert-warning" style="margin-bottom:15px;">
+                    <strong>Perhatian Validasi Pembayaran:</strong> Terdapat catatan penerimaan kas bertanggal masa depan atau status lunas belum didukung pembayaran sah per <?= formatDate($todayDate) ?>.
+                </div>
+            <?php endif; ?>
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:20px;">
                 <div>
                     <div class="text-muted" style="font-size:12px;">Informasi Pelanggan</div>
                     <strong style="font-size:16px;"><?= e($invoice['customer_name']) ?></strong>
                     <div class="text-muted" style="font-size:12px;"><?= e($invoice['customer_code']) ?></div>
                     <div style="margin-top:6px; font-size:13px;"><?= nl2br(e($invoice['customer_address'])) ?></div>
-                    <div style="font-size:12px; color:#475569; margin-top:4px;">Telp: <?= e($invoice['customer_phone'] ?: '-') ?></div>
+                    <div style="font-size:12px; color:#475569; margin-top:4px;">
+                        Telp: <?= $customerPhoneDisplay !== '' ? e($customerPhoneDisplay) : '<span class="text-muted" style="font-style:italic;">Belum tersedia di master pelanggan</span>' ?>
+                    </div>
                 </div>
                 <div>
                     <div class="text-muted" style="font-size:12px;">Tanggal &amp; Termin</div>
                     <div>Tgl Faktur: <strong><?= formatDate($invoice['invoice_date']) ?></strong></div>
-                    <div>Jatuh Tempo: <strong style="color: <?= (strtotime($invoice['due_date']) < time() && (float)$invoice['balance'] > 0) ? '#dc2626' : '#0f172a' ?>;"><?= formatDate($invoice['due_date']) ?></strong></div>
-                    <div>Termin: Net <?= (int)($invoice['payment_terms_days'] ?? 30) ?> Hari</div>
+                    <div>Jatuh Tempo: <strong style="color: <?= (strtotime($displayDueDate) < time() && (float)$invoice['balance'] > 0) ? '#dc2626' : '#0f172a' ?>;"><?= formatDate($displayDueDate) ?></strong></div>
+                    <div>Termin: Net <?= $termsDays ?> Hari</div>
                     <div>Dibuat oleh: <?= e($invoice['creator_name'] ?: 'Sistem') ?></div>
                 </div>
                 <div>
@@ -285,8 +353,11 @@ include __DIR__ . '/../../includes/header.php';
 
     <!-- Items Table Card -->
     <div class="card mb-4">
-        <div class="card-header">
+        <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <h2 class="card-title">Daftar Barang yang Ditagihkan</h2>
+            <?php if ($itemsSourceNote !== ''): ?>
+                <span class="text-muted" style="font-size:12px;"><?= e($itemsSourceNote) ?></span>
+            <?php endif; ?>
         </div>
         <div class="card-body" style="padding:0;">
             <div class="table-responsive">
@@ -301,18 +372,26 @@ include __DIR__ . '/../../includes/header.php';
                         </tr>
                     </thead>
                     <tbody>
-                        <?php $no = 1; foreach ($invoiceItems as $item): ?>
+                        <?php if (empty($invoiceItems)): ?>
                             <tr>
-                                <td><?= $no++ ?></td>
-                                <td>
-                                    <strong><?= e($item['item_name']) ?></strong>
-                                    <div class="text-muted" style="font-size:11px;"><?= e($item['item_code']) ?></div>
+                                <td colspan="5" class="text-center" style="padding:20px; color:#64748b;">
+                                    Rincian barang tidak ditemukan pada Faktur, Surat Jalan, maupun Sales Order terkait.
                                 </td>
-                                <td class="text-right"><?= formatNumber((float)$item['qty']) ?> <?= e($item['unit_name'] ?? 'unit') ?></td>
-                                <td class="text-right"><?= formatRupiah((float)$item['unit_price']) ?></td>
-                                <td class="text-right font-medium"><?= formatRupiah((float)$item['subtotal']) ?></td>
                             </tr>
-                        <?php endforeach; ?>
+                        <?php else: ?>
+                            <?php $no = 1; foreach ($invoiceItems as $item): ?>
+                                <tr>
+                                    <td><?= $no++ ?></td>
+                                    <td>
+                                        <strong><?= e($item['item_name']) ?></strong>
+                                        <div class="text-muted" style="font-size:11px;"><?= e($item['item_code']) ?></div>
+                                    </td>
+                                    <td class="text-right"><?= formatNumber((float)$item['qty']) ?> <?= e($item['unit_name'] ?? 'unit') ?></td>
+                                    <td class="text-right"><?= formatRupiah((float)$item['unit_price']) ?></td>
+                                    <td class="text-right font-medium"><?= formatRupiah((float)$item['subtotal']) ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
                     </tbody>
                     <tfoot>
                         <tr>
@@ -418,10 +497,11 @@ include __DIR__ . '/../../includes/header.php';
                             <?php endforeach; ?>
                         </tbody>
                         <tfoot>
+                            <?php $isBalanced = abs($totDr - $totCr) < 0.01; ?>
                             <tr style="background:#f8fafc; font-weight:bold;">
-                                <td colspan="4" class="text-right">Total Debit / Kredit (Berimbang):</td>
-                                <td class="text-right" style="color:#16a34a;"><?= formatRupiah($totDr) ?></td>
-                                <td class="text-right" style="color:#16a34a;"><?= formatRupiah($totCr) ?></td>
+                                <td colspan="4" class="text-right">Total Debit / Kredit (<?= $isBalanced ? 'Berimbang' : 'TIDAK BERIMBANG' ?>):</td>
+                                <td class="text-right" style="color:<?= $isBalanced ? '#16a34a' : '#dc2626' ?>;"><?= formatRupiah($totDr) ?></td>
+                                <td class="text-right" style="color:<?= $isBalanced ? '#16a34a' : '#dc2626' ?>;"><?= formatRupiah($totCr) ?></td>
                             </tr>
                         </tfoot>
                     </table>

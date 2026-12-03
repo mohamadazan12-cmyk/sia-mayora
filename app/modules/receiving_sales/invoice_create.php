@@ -376,11 +376,11 @@ include __DIR__ . '/../../includes/header.php';
                 </div>
                 <div class="form-group">
                     <label>Tanggal Faktur *</label>
-                    <input type="date" name="invoice_date" value="<?= date('Y-m-d') ?>" required>
+                    <input type="date" id="invoice_date_input" name="invoice_date" value="<?= date('Y-m-d') ?>" max="<?= date('Y-m-d') ?>" required>
                 </div>
                 <div class="form-group">
                     <label>Tanggal Jatuh Tempo *</label>
-                    <input type="date" name="due_date" value="<?= $defaultDueDate ?>" required>
+                    <input type="date" id="due_date_input" name="due_date" value="<?= $defaultDueDate ?>" required>
                 </div>
                 <div class="form-group">
                     <label>Nomor Seri Faktur Pajak (PPN)</label>
@@ -474,6 +474,22 @@ include __DIR__ . '/../../includes/header.php';
         </div>
     </div>
 </form>
+<script>
+(function() {
+    var invInput = document.getElementById('invoice_date_input');
+    var dueInput = document.getElementById('due_date_input');
+    var termsDays = <?= (int)$paymentDays ?>;
+    if (!invInput || !dueInput) return;
+    invInput.addEventListener('change', function() {
+        if (!this.value) return;
+        var parts = this.value.split('-');
+        if (parts.length !== 3) return;
+        var d = new Date(Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10)));
+        d.setUTCDate(d.getUTCDate() + termsDays);
+        dueInput.value = d.toISOString().slice(0, 10);
+    });
+})();
+</script>
 <?php endif; ?>
 
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

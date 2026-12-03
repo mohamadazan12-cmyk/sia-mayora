@@ -315,7 +315,7 @@ include __DIR__ . '/../../includes/header.php';
                 </div>
                 <div class="form-group">
                     <label>Tanggal Kas Masuk *</label>
-                    <input type="date" name="receipt_date" value="<?= date('Y-m-d') ?>" required>
+                    <input type="date" name="receipt_date" value="<?= date('Y-m-d') ?>" max="<?= date('Y-m-d') ?>" required>
                 </div>
                 <div class="form-group">
                     <label>Metode Pembayaran *</label>
