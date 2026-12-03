@@ -4,6 +4,9 @@
  * Sistem Informasi Operasional Manufaktur dan Distribusi
  */
 
+requireLogin();
+enforcePageAccess('expenditure_procurement/invoice_detail');
+
 $pageTitle = 'Detail Faktur Pemasok & Utang Usaha';
 $breadcrumbCategory = 'Pengeluaran';
 
@@ -234,7 +237,7 @@ if (!empty($twmItems)) {
 
 // Fetch Payment Allocations
 $stmtPayments = $db->prepare("
-    SELECT spa.allocated_amount, sp.payment_number, sp.payment_date, sp.payment_method, sp.bank_name, sp.bank_ref
+    SELECT spa.allocated_amount, sp.payment_number, sp.payment_date, sp.payment_method, sp.bank_name, sp.bank_ref, sp.status
     FROM supplier_payment_allocations spa
     JOIN supplier_payments sp ON spa.supplier_payment_id = sp.id
     WHERE spa.supplier_invoice_id = :id
@@ -242,6 +245,51 @@ $stmtPayments = $db->prepare("
 ");
 $stmtPayments->execute([':id' => $invId]);
 $payments = $stmtPayments->fetchAll();
+
+// Compute valid payments, active debit memos, and exact remaining balance (without clamping negative over-credit to 0)
+$realPaid = 0.0;
+foreach ($payments as $pRow) {
+    if (($pRow['status'] ?? '') !== 'cancelled') {
+        $realPaid += (float)$pRow['allocated_amount'];
+    }
+}
+$realPaid = round($realPaid, 2);
+
+$stmtDm = $db->prepare("SELECT id, memo_number, memo_date, amount, reason, status FROM debit_memos WHERE supplier_invoice_id = :id ORDER BY id DESC");
+$stmtDm->execute([':id' => $invId]);
+$debitMemos = $stmtDm->fetchAll(PDO::FETCH_ASSOC);
+$realDm = 0.0;
+foreach ($debitMemos as $dmRow) {
+    if (($dmRow['status'] ?? '') === 'applied') {
+        $realDm += (float)$dmRow['amount'];
+    }
+}
+$realDm = round($realDm, 2);
+
+$computedBalance = round($invTotal - $realPaid - $realDm, 2);
+$isCancelled = ($inv['status'] === 'cancelled');
+$isDraft = ($inv['status'] === 'draft');
+$isOverCredit = (!$isCancelled && $computedBalance < -0.01);
+
+if ($isCancelled) {
+    $payStatusBadge = '<span class="badge badge-secondary">Dibatalkan</span>';
+    $displayBalance = 0.0;
+} elseif ($isDraft) {
+    $payStatusBadge = '<span class="badge badge-secondary">Draf</span>';
+    $displayBalance = $computedBalance;
+} elseif ($isOverCredit) {
+    $payStatusBadge = '<span class="badge badge-danger">Kelebihan Kredit (Over-Credit)</span>';
+    $displayBalance = $computedBalance;
+} elseif (abs($computedBalance) <= 0.01) {
+    $payStatusBadge = '<span class="badge badge-success">Lunas</span>';
+    $displayBalance = 0.0;
+} elseif ($realPaid > 0.01 || $realDm > 0.01) {
+    $payStatusBadge = '<span class="badge badge-warning">Lunas Sebagian</span>';
+    $displayBalance = $computedBalance;
+} else {
+    $payStatusBadge = '<span class="badge badge-info">Belum Dibayar</span>';
+    $displayBalance = $computedBalance;
+}
 
 // Fetch Related Journal Entries & Lines
 $stmtJv = $db->prepare("
@@ -273,30 +321,43 @@ include __DIR__ . '/../../includes/header.php';
 <div class="page-header">
     <div>
         <h1 class="page-title">Faktur Pemasok: <?= e($inv['invoice_number']) ?></h1>
-        <div class="page-subtitle">No. Vendor: <code><?= e($inv['supplier_invoice_number']) ?></code> &bull; Status: <?= getStatusBadge($inv['status']) ?></div>
+        <div class="page-subtitle">
+            No. Vendor: <code><?= e($inv['supplier_invoice_number']) ?></code>
+            &bull; Status Pembayaran: <?= $payStatusBadge ?>
+            &bull; Matching 3-Arah: <?= getStatusBadge($computedMatchStatus) ?>
+            <?php if ($inv['status'] === 'disputed'): ?>
+                &bull; <span class="badge badge-danger">Sengketa</span>
+            <?php endif; ?>
+        </div>
     </div>
     <div class="page-actions" style="display: flex; gap: 8px; flex-wrap: wrap;">
         <a href="index.php?page=expenditure_procurement/invoices" class="btn btn-secondary">&laquo; Kembali</a>
         
-        <?php if (in_array($inv['status'], ['verified', 'matched', 'partially_paid'], true) && (float)$inv['balance'] > 0): ?>
+        <?php if (in_array($inv['status'], ['verified', 'matched', 'partially_paid'], true) && $computedBalance > 0.01): ?>
             <a href="index.php?page=expenditure_procurement/payment_create&invoice_id=<?= $inv['id'] ?>" class="btn btn-success">
-                💳 Bayar Utang Pemasok
+                Bayar Utang Pemasok
             </a>
         <?php endif; ?>
 
         <?php if ($inv['status'] === 'disputed' && in_array($user['role_code'] ?? '', ['admin', 'manager'], true)): ?>
             <button type="button" class="btn btn-primary" onclick="openModal('authorize-discrepancy-modal')">
-                ✓ Otorisasi &amp; Posting Selisih
+                Otorisasi &amp; Posting Selisih
             </button>
         <?php endif; ?>
 
-        <?php if ($inv['status'] !== 'cancelled' && (float)$inv['paid_amount'] <= 0): ?>
+        <?php if ($inv['status'] !== 'cancelled' && $realPaid <= 0.01 && $realDm <= 0.01): ?>
             <button type="button" class="btn btn-danger" onclick="openModal('cancel-inv-modal')">
-                ✕ Batalkan Faktur & Jurnal
+                Batalkan Faktur &amp; Jurnal
             </button>
         <?php endif; ?>
     </div>
 </div>
+
+<?php if ($isOverCredit): ?>
+    <div class="alert alert-danger" style="margin-bottom: 16px;">
+        <strong>Peringatan Over-Credit:</strong> Total pembayaran sah (<?= formatRupiah($realPaid) ?>) ditambah Nota Debit aktif (<?= formatRupiah($realDm) ?>) melebihi total tagihan (<?= formatRupiah($invTotal) ?>) sebesar <strong><?= formatRupiah(abs($computedBalance)) ?></strong>. Saldo negatif ditampilkan apa adanya agar selisih tidak tersembunyi; lakukan audit atau void pembayaran/nota debit yang berlebih.
+    </div>
+<?php endif; ?>
 
 <?php if ($inv['status'] === 'disputed'): ?>
     <div class="alert alert-warning" style="margin-bottom: 16px;">
@@ -328,8 +389,11 @@ include __DIR__ . '/../../includes/header.php';
                 DPP: <?= formatRupiah($invSubtotal) ?> &bull; PPN: <?= formatRupiah($invTax) ?>
             </div>
             Total: <strong><?= formatRupiah($invTotal) ?></strong><br>
-            <span style="font-size: 15px; color: <?= (float)$inv['balance'] > 0 ? 'var(--danger)' : 'var(--success)' ?>;">
-                Sisa: <?= formatRupiah($inv['balance']) ?>
+            <div style="font-size: 12.5px; color: #0369a1;">
+                Pembayaran Sah: <?= formatRupiah($realPaid) ?> &bull; Nota Debit Aktif: <?= formatRupiah($realDm) ?>
+            </div>
+            <span style="font-size: 15px; font-weight: 700; color: <?= $isOverCredit ? '#dc2626' : ($displayBalance > 0.01 ? 'var(--danger)' : 'var(--success)') ?>;">
+                Sisa Utang: <?= formatRupiah($displayBalance) ?>
             </span>
         </div>
     </div>
@@ -510,34 +574,47 @@ include __DIR__ . '/../../includes/header.php';
                 <tr>
                     <th>No. Pembayaran</th>
                     <th>Tanggal Bayar</th>
-                    <th>Metode & Bank</th>
+                    <th>Metode &amp; Akun Kas/Bank</th>
                     <th>Nomor Referensi Bank</th>
+                    <th class="text-center">Status</th>
                     <th class="text-right">Nominal Dibayar</th>
                 </tr>
             </thead>
             <tbody>
                 <?php if (empty($payments)): ?>
                     <tr>
-                        <td colspan="5" class="text-center" style="padding: 18px; color: var(--text-muted);">
+                        <td colspan="6" class="text-center" style="padding: 18px; color: var(--text-muted);">
                             Belum ada riwayat pembayaran yang dialokasikan untuk faktur ini.
                         </td>
                     </tr>
                 <?php else: ?>
-                    <?php foreach ($payments as $p): ?>
+                    <?php foreach ($payments as $p):
+                        $pmKey = strtolower((string)$p['payment_method']);
+                        $pRef = trim((string)($p['bank_ref'] ?? ''));
+                    ?>
                         <tr>
                             <td><strong><?= e($p['payment_number']) ?></strong></td>
                             <td><?= formatDate($p['payment_date']) ?></td>
-                            <td><?= ucfirst(e($p['payment_method'])) ?> &bull; <?= e($p['bank_name']) ?></td>
-                            <td><code><?= e($p['bank_ref'] ?: '-') ?></code></td>
-                            <td class="text-right font-weight-bold" style="color: var(--success);"><?= formatRupiah($p['allocated_amount']) ?></td>
+                            <td><?= $pmKey === 'cash' ? 'Kas Tunai' : ucfirst(e($p['payment_method'])) ?> &bull; <?= e($p['bank_name']) ?></td>
+                            <td>
+                                <?php if ($pmKey !== 'cash' && $pRef === ''): ?>
+                                    <span class="badge badge-warning">Belum Ada Ref. (Historis)</span>
+                                <?php elseif ($pmKey === 'cash' && $pRef === ''): ?>
+                                    <span style="font-size: 12px; color: var(--text-muted);">Tunai (Non-Bank)</span>
+                                <?php else: ?>
+                                    <code><?= e($pRef) ?></code>
+                                <?php endif; ?>
+                            </td>
+                            <td class="text-center"><?= getStatusBadge($p['status']) ?></td>
+                            <td class="text-right font-weight-bold" style="color: <?= $p['status'] === 'cancelled' ? '#94a3b8; text-decoration: line-through' : 'var(--success)' ?>;"><?= formatRupiah($p['allocated_amount']) ?></td>
                         </tr>
                     <?php endforeach; ?>
                 <?php endif; ?>
             </tbody>
             <tfoot>
                 <tr style="background-color: #f8fafc; font-weight: 700;">
-                    <td colspan="4" class="text-right">TOTAL TELAH DIBAYAR:</td>
-                    <td class="text-right" style="color: var(--success); font-size: 14px;"><?= formatRupiah($inv['paid_amount']) ?></td>
+                    <td colspan="5" class="text-right">TOTAL PEMBAYARAN SAH:</td>
+                    <td class="text-right" style="color: var(--success); font-size: 14px;"><?= formatRupiah($realPaid) ?></td>
                 </tr>
             </tfoot>
         </table>
