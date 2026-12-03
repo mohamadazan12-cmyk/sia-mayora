@@ -61,10 +61,63 @@ if ($selectedPdoId > 0) {
             ':wh_id'  => $selectedPdo['warehouse_material_id'],
         ]);
         $plannedMaterials = $stmtMat->fetchAll();
+
+        // Daftar seluruh bahan baku/penolong/kemasan aktif untuk fallback SPK historis atau tambah bahan manual
+        $stmtAllRaw = $db->prepare("
+            SELECT i.id, i.code, i.name, i.unit_id, u.name AS unit_name,
+                   COALESCE(sb.qty_available, 0) AS stock_available
+            FROM items i
+            LEFT JOIN units u ON i.unit_id = u.id
+            LEFT JOIN item_categories c ON i.category_id = c.id
+            LEFT JOIN stock_balances sb ON sb.item_id = i.id AND sb.warehouse_id = :wh_id
+            WHERE i.is_active = 1 AND c.type IN ('bahan_baku', 'bahan_penolong', 'kemasan')
+            ORDER BY i.name ASC
+        ");
+        $stmtAllRaw->execute([':wh_id' => $selectedPdo['warehouse_material_id']]);
+        $rawMaterialItems = $stmtAllRaw->fetchAll(PDO::FETCH_ASSOC);
+
+        $shortageItems = [];
+        foreach ($plannedMaterials as $pmRow) {
+            $rem = max(0, (float)$pmRow['qty_planned'] - (float)$pmRow['qty_actual']);
+            if ($rem > 0 && (float)$pmRow['stock_available'] < $rem) {
+                $shortageItems[] = [
+                    'item_id'   => $pmRow['item_id'],
+                    'item_name' => $pmRow['item_name'],
+                    'item_code' => $pmRow['item_code'],
+                    'short_qty' => $rem - (float)$pmRow['stock_available'],
+                    'unit_name' => $pmRow['unit_name'],
+                ];
+            }
+        }
     }
 }
 
 $errors = [];
+
+// Handle Tandai Menunggu Bahan (Waiting Material)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['mark_waiting_material'])) {
+    requireCsrf();
+    if ($selectedPdo && in_array($selectedPdo['status'], ['approved', 'waiting_material'], true)) {
+        $db->prepare("UPDATE production_orders SET status = 'waiting_material', updated_at = NOW(), updated_by = :uid WHERE id = :id")
+           ->execute([':uid' => $user['id'], ':id' => $selectedPdo['id']]);
+        if (class_exists('NotificationService')) {
+            NotificationService::create([
+                'user_id'   => null,
+                'role_code' => 'purchasing',
+                'title'     => "Kekurangan Bahan Baku SPK {$selectedPdo['po_number']}",
+                'message'   => "SPK {$selectedPdo['po_number']} ({$selectedPdo['product_name']}) berstatus Menunggu Bahan. Mohon proses pengadaan (PR/PO).",
+                'type'      => 'warning',
+                'category'  => 'production',
+                'link'      => "index.php?page=expenditure_procurement/pr_create",
+                'ref_type'  => 'production_order_shortage',
+                'ref_id'    => $selectedPdo['id'],
+            ]);
+        }
+        setFlash('warning', "SPK {$selectedPdo['po_number']} ditandai MENUNGGU BAHAN (Waiting Material). Silakan ajukan Purchase Requisition (PR) ke Siklus Pengeluaran.");
+        header("Location: index.php?page=production/material_issues&tab=issue&pdo_id={$selectedPdo['id']}");
+        exit;
+    }
+}
 
 // Handle Pengeluaran Bahan (Material Issue)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue'])) {
@@ -178,6 +231,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
             ]);
             $miId = $db->lastInsertId();
 
+            $stmtInsPm = $db->prepare("
+                INSERT INTO production_materials (production_order_id, item_id, qty_planned, qty_actual, unit_id, notes)
+                SELECT :pdo_id, id, :qty_planned, 0, unit_id, 'Ditambahkan saat pengeluaran bahan'
+                FROM items WHERE id = :item_id
+            ");
+
             $stmtMii = $db->prepare("
                 INSERT INTO material_issue_items (material_issue_id, production_material_id, item_id, qty, lot_batch)
                 VALUES (:mi_id, :pm_id, :item_id, :qty, :lot)
@@ -191,9 +250,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
 
             // Potong stok atomik dari gudang bahan baku
             foreach ($validIssues as $vi) {
+                $pmId = (int)$vi['pm_id'];
+                if ($pmId <= 0) {
+                    $stmtInsPm->execute([
+                        ':pdo_id'      => $selectedPdo['id'],
+                        ':qty_planned' => $vi['qty'],
+                        ':item_id'     => $vi['item_id'],
+                    ]);
+                    $pmId = (int)$db->lastInsertId();
+                }
+
                 $stmtMii->execute([
                     ':mi_id'   => $miId,
-                    ':pm_id'   => $vi['pm_id'],
+                    ':pm_id'   => $pmId,
                     ':item_id' => $vi['item_id'],
                     ':qty'     => $vi['qty'],
                     ':lot'     => $vi['lot_batch'],
@@ -201,12 +270,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
 
                 $stmtUpdPm->execute([
                     ':qty'   => $vi['qty'],
-                    ':id'    => $vi['pm_id'],
+                    ':id'    => $pmId,
                 ]);
 
                 // Ambil harga pokok bahan untuk jurnal akuntansi
                 $costPrice = (float)$db->query("SELECT cost_price FROM items WHERE id = {$vi['item_id']}")->fetchColumn();
-                $lineCost = $vi['qty'] * ($costPrice > 0 ? $costPrice : 15000);
+                $lineCost = $vi['qty'] * ($costPrice > 0 ? $costPrice : 0);
                 $totalIssueCost += $lineCost;
 
                 InventoryService::reduceStock(
@@ -231,19 +300,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
                 ")->execute([':uid' => $user['id'], ':id' => $selectedPdo['id']]);
             }
 
-            // Catat Jurnal Double-Entry: Debit Barang Dalam Proses (WIP 1-1320), Kredit Persediaan Bahan Baku (1-1310)
+            // Catat Jurnal Double-Entry: Debit Barang Dalam Proses (WIP 1330), Kredit Persediaan Bahan Baku (1310)
             if ($totalIssueCost > 0) {
-                JournalService::recordEntry(
+                $accWIP = JournalService::requireAccountIdByCode('1330', $db);
+                $accRaw = JournalService::requireAccountIdByCode('1310', $db);
+                JournalService::createEntry(
+                    $issueDate,
                     'material_issue',
                     $miId,
                     $issueNumber,
-                    $issueDate,
                     "Pengeluaran bahan baku untuk SPK {$selectedPdo['po_number']} ({$selectedPdo['product_name']})",
                     [
-                        ['account_code' => '1-1320', 'debit' => $totalIssueCost, 'credit' => 0, 'desc' => 'Barang Dalam Proses (WIP) - Bahan Baku'],
-                        ['account_code' => '1-1310', 'debit' => 0, 'credit' => $totalIssueCost, 'desc' => 'Pengurangan Persediaan Bahan Baku'],
+                        ['account_id' => $accWIP, 'description' => "Barang Dalam Proses (WIP) - Bahan Baku SPK {$selectedPdo['po_number']}", 'debit' => $totalIssueCost, 'credit' => 0],
+                        ['account_id' => $accRaw, 'description' => "Pengurangan Persediaan Bahan Baku ({$issueNumber})", 'debit' => 0, 'credit' => $totalIssueCost],
                     ],
                     $user['id'],
+                    true,
                     $db
                 );
             }
@@ -560,6 +632,38 @@ include __DIR__ . '/../../includes/header.php';
             </div>
         </div>
 
+        <?php if (!empty($shortageItems)): ?>
+            <div class="alert alert-warning" style="border-radius: 8px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; background: #fffbeb; border: 1px solid #fde68a; padding: 14px 18px;">
+                <div>
+                    <strong style="color: #92400e;">Stok Bahan Baku Tidak Mencukupi di <?= e($selectedPdo['wh_name']) ?>:</strong>
+                    <ul style="margin: 4px 0 0 18px; font-size: 12.5px; color: #78350f;">
+                        <?php foreach ($shortageItems as $si): ?>
+                            <li><?= e($si['item_name']) ?> (<?= e($si['item_code']) ?>): kurang <strong><?= formatNumber($si['short_qty'], 2) ?> <?= e($si['unit_name']) ?></strong></li>
+                        <?php endforeach; ?>
+                    </ul>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <a href="index.php?page=expenditure_procurement/pr_create" class="btn btn-sm btn-primary" style="background: #d97706; border-color: #d97706; font-weight: 700;">
+                        + Ajukan Pembelian (PR)
+                    </a>
+                    <?php if ($selectedPdo['status'] === 'approved'): ?>
+                        <form action="index.php?page=production/material_issues&tab=issue&pdo_id=<?= $selectedPdo['id'] ?>" method="POST" style="margin: 0;">
+                            <?= csrfField() ?>
+                            <button type="submit" name="mark_waiting_material" value="1" class="btn btn-sm btn-secondary" style="font-weight: 600;">
+                                Tandai Menunggu Bahan
+                            </button>
+                        </form>
+                    <?php endif; ?>
+                </div>
+            </div>
+        <?php endif; ?>
+
+        <?php if (empty($plannedMaterials)): ?>
+            <div class="alert alert-info" style="border-radius: 8px; margin-bottom: 18px; background: #eff6ff; border: 1px solid #bfdbfe; padding: 14px 18px; color: #1e40af; font-size: 13px;">
+                <strong>SPK Historis Tanpa Rincian Bahan Baku:</strong> SPK <strong><?= e($selectedPdo['po_number']) ?></strong> belum memiliki daftar kebutuhan bahan pada tabel <code>production_materials</code>. Silakan tambahkan baris bahan baku di bawah ini sebelum memproses pengeluaran stok.
+            </div>
+        <?php endif; ?>
+
         <!-- Form Pengeluaran Bahan -->
         <form id="form-material-issue" action="index.php?page=production/material_issues&tab=issue&pdo_id=<?= $selectedPdo['id'] ?>" method="POST">
             <?= csrfField() ?>
@@ -604,41 +708,98 @@ include __DIR__ . '/../../includes/header.php';
                                     <th class="text-right" style="padding: 10px 12px; width: 160px; color: #EE2726;">Dikeluarkan Sekarang</th>
                                 </tr>
                             </thead>
-                            <tbody>
-                                <?php foreach ($plannedMaterials as $idx => $pm): 
-                                    $neededRemaining = max(0, (float)$pm['qty_planned'] - (float)$pm['qty_actual']);
-                                    $isSufficient = (float)$pm['stock_available'] >= $neededRemaining;
-                                ?>
-                                    <tr>
+                            <tbody id="mi-items-tbody">
+                                <?php if (empty($plannedMaterials)): ?>
+                                    <tr class="mi-dynamic-row">
                                         <td style="padding: 10px 12px;">
-                                            <div style="font-weight: 700; color: #1e293b;"><?= e($pm['item_name']) ?></div>
-                                            <div style="font-size: 11px; color: #64748b;"><?= e($pm['item_code']) ?> &bull; Satuan: <?= e($pm['unit_name']) ?></div>
-                                            <input type="hidden" name="pm_id[]" value="<?= $pm['id'] ?>">
-                                            <input type="hidden" name="item_id[]" value="<?= $pm['item_id'] ?>">
+                                            <input type="hidden" name="pm_id[]" value="0">
+                                            <select name="item_id[]" class="form-control mi-item-select" style="font-size: 12.5px;" onchange="updateMiRowStock(this)" required>
+                                                <option value="">-- Pilih Bahan Baku --</option>
+                                                <?php foreach ($rawMaterialItems as $rm): ?>
+                                                    <option value="<?= $rm['id'] ?>" data-stock="<?= (float)$rm['stock_available'] ?>" data-unit="<?= e($rm['unit_name']) ?>">
+                                                        <?= e($rm['code']) ?> - <?= e($rm['name']) ?> (Stok: <?= formatNumber($rm['stock_available'], 2) ?> <?= e($rm['unit_name']) ?>)
+                                                    </option>
+                                                <?php endforeach; ?>
+                                            </select>
                                         </td>
-                                        <td class="text-right" style="padding: 10px 12px; font-weight: 600;">
-                                            <?= formatNumber($pm['qty_planned'], 2) ?>
-                                        </td>
-                                        <td class="text-right" style="padding: 10px 12px; color: #64748b;">
-                                            <?= formatNumber($pm['qty_actual'], 2) ?>
-                                        </td>
-                                        <td class="text-right" style="padding: 10px 12px; font-weight: 700; color: #0f172a;">
-                                            <?= formatNumber($neededRemaining, 2) ?>
-                                        </td>
-                                        <td class="text-right" style="padding: 10px 12px; font-weight: 600; color: <?= $isSufficient ? '#16a34a' : '#dc2626' ?>;">
-                                            <?= formatNumber($pm['stock_available'], 2) ?>
+                                        <td class="text-right" style="padding: 10px 12px; color: #64748b;">-</td>
+                                        <td class="text-right" style="padding: 10px 12px; color: #64748b;">0.00</td>
+                                        <td class="text-right" style="padding: 10px 12px; color: #64748b;">-</td>
+                                        <td class="text-right mi-stock-cell" style="padding: 10px 12px; font-weight: 600;">0.00</td>
+                                        <td style="padding: 10px 12px;">
+                                            <input type="text" name="lot_batch[]" class="form-control" style="font-size: 12px;" value="LOT-<?= date('ymd') ?>-01" placeholder="Nomor Lot Batch">
                                         </td>
                                         <td style="padding: 10px 12px;">
-                                            <input type="text" name="lot_batch[]" class="form-control" style="font-size: 12px;" value="LOT-<?= date('ymd') ?>-<?= str_pad((string)($idx+1), 2, '0', STR_PAD_LEFT) ?>" placeholder="Nomor Lot Batch">
-                                        </td>
-                                        <td style="padding: 10px 12px;">
-                                            <input type="text" name="qty_issue[]" class="form-control text-right" style="font-weight: 700; font-size: 13.5px; color: #0f172a;" value="<?= formatNumber($neededRemaining, 2) ?>">
+                                            <input type="text" name="qty_issue[]" class="form-control text-right" style="font-weight: 700; font-size: 13.5px; color: #0f172a;" value="0" placeholder="0.00">
                                         </td>
                                     </tr>
-                                <?php endforeach; ?>
+                                <?php else: ?>
+                                    <?php foreach ($plannedMaterials as $idx => $pm): 
+                                        $neededRemaining = max(0, (float)$pm['qty_planned'] - (float)$pm['qty_actual']);
+                                        $isSufficient = (float)$pm['stock_available'] >= $neededRemaining;
+                                    ?>
+                                        <tr>
+                                            <td style="padding: 10px 12px;">
+                                                <div style="font-weight: 700; color: #1e293b;"><?= e($pm['item_name']) ?></div>
+                                                <div style="font-size: 11px; color: #64748b;"><?= e($pm['item_code']) ?> &bull; Satuan: <?= e($pm['unit_name']) ?></div>
+                                                <input type="hidden" name="pm_id[]" value="<?= $pm['id'] ?>">
+                                                <input type="hidden" name="item_id[]" value="<?= $pm['item_id'] ?>">
+                                            </td>
+                                            <td class="text-right" style="padding: 10px 12px; font-weight: 600;">
+                                                <?= formatNumber($pm['qty_planned'], 2) ?>
+                                            </td>
+                                            <td class="text-right" style="padding: 10px 12px; color: #64748b;">
+                                                <?= formatNumber($pm['qty_actual'], 2) ?>
+                                            </td>
+                                            <td class="text-right" style="padding: 10px 12px; font-weight: 700; color: #0f172a;">
+                                                <?= formatNumber($neededRemaining, 2) ?>
+                                            </td>
+                                            <td class="text-right" style="padding: 10px 12px; font-weight: 600; color: <?= $isSufficient ? '#16a34a' : '#dc2626' ?>;">
+                                                <?= formatNumber($pm['stock_available'], 2) ?>
+                                            </td>
+                                            <td style="padding: 10px 12px;">
+                                                <input type="text" name="lot_batch[]" class="form-control" style="font-size: 12px;" value="LOT-<?= date('ymd') ?>-<?= str_pad((string)($idx+1), 2, '0', STR_PAD_LEFT) ?>" placeholder="Nomor Lot Batch">
+                                            </td>
+                                            <td style="padding: 10px 12px;">
+                                                <input type="text" name="qty_issue[]" class="form-control text-right" style="font-weight: 700; font-size: 13.5px; color: #0f172a;" value="<?= formatNumber($neededRemaining, 2) ?>">
+                                            </td>
+                                        </tr>
+                                    <?php endforeach; ?>
+                                <?php endif; ?>
                             </tbody>
                         </table>
                     </div>
+                    <?php if (empty($plannedMaterials)): ?>
+                        <div style="margin-top: 10px; display: flex; justify-content: space-between; align-items: center;">
+                            <button type="button" class="btn btn-sm btn-secondary" onclick="addMiDynamicRow()">+ Tambah Baris Bahan Baku</button>
+                            <a href="index.php?page=expenditure_procurement/pr_create" class="btn btn-sm btn-outline-primary" style="font-weight: 600;">Stok Kurang? Ajukan PR ke Pengadaan &rarr;</a>
+                        </div>
+                        <script>
+                        function updateMiRowStock(sel) {
+                            const opt = sel.options[sel.selectedIndex];
+                            const stock = parseFloat(opt.getAttribute('data-stock') || '0');
+                            const unit = opt.getAttribute('data-unit') || '';
+                            const cell = sel.closest('tr').querySelector('.mi-stock-cell');
+                            if (cell) {
+                                cell.textContent = stock.toLocaleString('id-ID', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + (unit ? ' ' + unit : '');
+                                cell.style.color = stock > 0 ? '#16a34a' : '#dc2626';
+                            }
+                        }
+                        function addMiDynamicRow() {
+                            const tbody = document.getElementById('mi-items-tbody');
+                            const first = tbody.querySelector('.mi-dynamic-row');
+                            if (!first) return;
+                            const clone = first.cloneNode(true);
+                            clone.querySelector('select').selectedIndex = 0;
+                            clone.querySelector('.mi-stock-cell').textContent = '0.00';
+                            clone.querySelector('.mi-stock-cell').style.color = '#64748b';
+                            clone.querySelector('input[name="qty_issue[]"]').value = '0';
+                            const idx = tbody.querySelectorAll('tr').length + 1;
+                            clone.querySelector('input[name="lot_batch[]"]').value = 'LOT-<?= date('ymd') ?>-' + String(idx).padStart(2, '0');
+                            tbody.appendChild(clone);
+                        }
+                        </script>
+                    <?php endif; ?>
                 </div>
 
                 <div class="card-footer" style="background: #f8fafc; padding: 14px 18px; display: flex; justify-content: space-between; align-items: center;">
