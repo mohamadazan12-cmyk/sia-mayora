@@ -4,6 +4,9 @@
  * Sistem Informasi Operasional Manufaktur dan Distribusi
  */
 
+requireLogin();
+enforcePageAccess('expenditure_procurement/invoice_create');
+
 $pageTitle = 'Catat Faktur Pemasok & Three-Way Match';
 $breadcrumbCategory = 'Pengeluaran';
 
