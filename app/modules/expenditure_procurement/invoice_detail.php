@@ -120,6 +120,68 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+// Fetch Three-Way Matching Item Comparison (GR + PO items)
+$twmItems = [];
+if (!empty($inv['goods_receipt_id'])) {
+    $stmtTwmItems = $db->prepare("
+        SELECT gri.item_id, gri.qty_received, gri.qty_accepted, gri.qty_rejected,
+               COALESCE(poi.qty_ordered, poi_fb.qty_ordered, gri.qty_received) AS qty_ordered,
+               COALESCE(poi.unit_price, poi_fb.unit_price, 0) AS unit_price,
+               i.code AS item_code, i.name AS item_name, COALESCE(u.name, 'unit') AS unit_name
+        FROM goods_receipt_items gri
+        LEFT JOIN purchase_order_items poi ON gri.purchase_order_item_id = poi.id
+        LEFT JOIN goods_receipts gr ON gri.goods_receipt_id = gr.id
+        LEFT JOIN purchase_order_items poi_fb ON (poi_fb.purchase_order_id = gr.purchase_order_id AND poi_fb.item_id = gri.item_id)
+        JOIN items i ON gri.item_id = i.id
+        LEFT JOIN units u ON i.unit_id = u.id
+        WHERE gri.goods_receipt_id = :gr_id
+        ORDER BY gri.id ASC
+    ");
+    $stmtTwmItems->execute([':gr_id' => $inv['goods_receipt_id']]);
+    $twmItems = $stmtTwmItems->fetchAll();
+} elseif (!empty($inv['purchase_order_id'])) {
+    $stmtPoItems = $db->prepare("
+        SELECT poi.item_id, poi.qty_ordered, 0 AS qty_received, 0 AS qty_accepted, 0 AS qty_rejected,
+               poi.unit_price, i.code AS item_code, i.name AS item_name, COALESCE(u.name, 'unit') AS unit_name
+        FROM purchase_order_items poi
+        JOIN items i ON poi.item_id = i.id
+        LEFT JOIN units u ON i.unit_id = u.id
+        WHERE poi.purchase_order_id = :po_id
+        ORDER BY poi.id ASC
+    ");
+    $stmtPoItems->execute([':po_id' => $inv['purchase_order_id']]);
+    $twmItems = $stmtPoItems->fetchAll();
+}
+
+$twmPoTotal = 0.0;
+$twmGrTotal = 0.0;
+$twmQtyDiffTotal = 0.0;
+foreach ($twmItems as &$ti) {
+    $ti['po_subtotal'] = round((float)$ti['qty_ordered'] * (float)$ti['unit_price'], 2);
+    $ti['gr_subtotal'] = round((float)$ti['qty_accepted'] * (float)$ti['unit_price'], 2);
+    $ti['qty_diff']    = round((float)$ti['qty_ordered'] - (float)$ti['qty_accepted'], 2);
+    $twmPoTotal += $ti['po_subtotal'];
+    $twmGrTotal += $ti['gr_subtotal'];
+    $twmQtyDiffTotal += abs($ti['qty_diff']);
+}
+unset($ti);
+
+$invSubtotal = (float)$inv['subtotal'];
+$invTax      = (float)$inv['tax_amount'];
+$invTotal    = (float)$inv['total_amount'];
+$actualValueDiff = round(abs($invSubtotal - $twmGrTotal), 2);
+if (!empty($twmItems)) {
+    if ($actualValueDiff > 1.0) {
+        $computedMatchStatus = 'price_discrepancy';
+    } elseif ($twmQtyDiffTotal > 0.001) {
+        $computedMatchStatus = 'qty_discrepancy';
+    } else {
+        $computedMatchStatus = 'matched';
+    }
+} else {
+    $computedMatchStatus = $inv['match_status'] ?: 'matched';
+}
+
 // Fetch Payment Allocations
 $stmtPayments = $db->prepare("
     SELECT spa.allocated_amount, sp.payment_number, sp.payment_date, sp.payment_method, sp.bank_name, sp.bank_ref
@@ -131,7 +193,7 @@ $stmtPayments = $db->prepare("
 $stmtPayments->execute([':id' => $invId]);
 $payments = $stmtPayments->fetchAll();
 
-// Fetch Related Journal Entries
+// Fetch Related Journal Entries & Lines
 $stmtJv = $db->prepare("
     SELECT je.*, u.full_name AS poster_name
     FROM journal_entries je
@@ -141,6 +203,19 @@ $stmtJv = $db->prepare("
 ");
 $stmtJv->execute([':id' => $invId]);
 $journals = $stmtJv->fetchAll();
+
+$stmtJvLines = $db->prepare("
+    SELECT jel.*, acc.code AS account_code, acc.name AS account_name
+    FROM journal_entry_lines jel
+    JOIN accounts acc ON jel.account_id = acc.id
+    WHERE jel.journal_entry_id = :je_id
+    ORDER BY jel.id ASC
+");
+foreach ($journals as &$jv) {
+    $stmtJvLines->execute([':je_id' => $jv['id']]);
+    $jv['lines'] = $stmtJvLines->fetchAll();
+}
+unset($jv);
 
 include __DIR__ . '/../../includes/header.php';
 ?>
@@ -185,9 +260,12 @@ include __DIR__ . '/../../includes/header.php';
         </div>
     </div>
     <div class="detail-item">
-        <div class="detail-label">Total Tagihan & Sisa Utang</div>
+        <div class="detail-label">Rincian Tagihan &amp; Sisa Utang</div>
         <div class="detail-value">
-            Total: <?= formatRupiah($inv['total_amount']) ?><br>
+            <div style="font-size: 12.5px; color: var(--text-muted);">
+                DPP: <?= formatRupiah($invSubtotal) ?> &bull; PPN: <?= formatRupiah($invTax) ?>
+            </div>
+            Total: <strong><?= formatRupiah($invTotal) ?></strong><br>
             <span style="font-size: 15px; color: <?= (float)$inv['balance'] > 0 ? 'var(--danger)' : 'var(--success)' ?>;">
                 Sisa: <?= formatRupiah($inv['balance']) ?>
             </span>
@@ -196,22 +274,96 @@ include __DIR__ . '/../../includes/header.php';
 </div>
 
 <!-- Three-Way Match Card -->
-<div class="card" style="border-left: 4px solid <?= $inv['match_status'] === 'matched' ? 'var(--success)' : 'var(--danger)' ?>;">
+<div class="card" style="border-left: 4px solid <?= $computedMatchStatus === 'matched' ? 'var(--success)' : 'var(--danger)' ?>;">
     <div class="card-header">
-        <span class="card-title">Hasil Rekonsiliasi Dokumen (Three-Way Matching)</span>
-        <?php if ($inv['match_status'] === 'matched'): ?>
+        <span class="card-title">Hasil Rekonsiliasi Dokumen (Three-Way Matching: PO vs GR vs Invoice)</span>
+        <?php if ($computedMatchStatus === 'matched'): ?>
             <span class="badge badge-success">✓ Sesuai (Matched)</span>
         <?php else: ?>
-            <span class="badge badge-danger">⚠️ <?= e($inv['match_status']) ?></span>
+            <span class="badge badge-danger">⚠️ <?= e($computedMatchStatus) ?></span>
         <?php endif; ?>
     </div>
     <div class="card-body">
         <p><strong>Catatan Pencocokan:</strong> <?= e($inv['match_notes'] ?: '-') ?></p>
-        <div style="margin-top: 10px; font-size: 12.5px; color: var(--text-muted);">
-            Referensi Dokumen: PO <a href="index.php?page=expenditure_procurement/po_detail&id=<?= $inv['purchase_order_id'] ?>"><strong><?= e($inv['po_number']) ?></strong></a>
-            &bull; GR <a href="index.php?page=expenditure_procurement/gr_detail&id=<?= $inv['goods_receipt_id'] ?>"><strong><?= e($inv['gr_number']) ?></strong></a>
+        <div style="margin-top: 8px; margin-bottom: 14px; font-size: 12.5px; color: var(--text-muted);">
+            Referensi Dokumen:
+            <?php if ($inv['po_number']): ?>
+                <a href="index.php?page=expenditure_procurement/po_detail&id=<?= $inv['purchase_order_id'] ?>"><strong><?= e($inv['po_number']) ?></strong></a>
+            <?php else: ?>
+                <strong>-</strong>
+            <?php endif; ?>
+            &bull;
+            <?php if ($inv['gr_number']): ?>
+                <a href="index.php?page=expenditure_procurement/gr_detail&id=<?= $inv['goods_receipt_id'] ?>"><strong><?= e($inv['gr_number']) ?></strong></a>
+            <?php else: ?>
+                <strong>-</strong>
+            <?php endif; ?>
         </div>
-        <?php if ($inv['match_status'] !== 'matched' || (float)$inv['balance'] > 0): ?>
+
+        <div class="table-responsive">
+            <table class="table">
+                <thead>
+                    <tr>
+                        <th style="width:40px;">No</th>
+                        <th>Kode &amp; Nama Barang</th>
+                        <th class="text-right">Qty PO</th>
+                        <th class="text-right">Qty GR</th>
+                        <th class="text-right">Selisih Qty</th>
+                        <th class="text-right">Harga Satuan PO</th>
+                        <th class="text-right">Nominal PO</th>
+                        <th class="text-right">Nominal GR</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php if (empty($twmItems)): ?>
+                        <tr>
+                            <td colspan="8" class="text-center" style="padding:16px; color:var(--text-muted);">
+                                Rincian barang PO / GR tidak tersedia untuk faktur ini.
+                            </td>
+                        </tr>
+                    <?php else: ?>
+                        <?php $no = 1; foreach ($twmItems as $ti): ?>
+                            <tr>
+                                <td><?= $no++ ?></td>
+                                <td>
+                                    <strong><?= e($ti['item_name']) ?></strong>
+                                    <div style="font-size:11px; color:var(--text-muted);"><code><?= e($ti['item_code']) ?></code> &bull; <?= e($ti['unit_name']) ?></div>
+                                </td>
+                                <td class="text-right"><?= formatNumber((float)$ti['qty_ordered']) ?></td>
+                                <td class="text-right" style="font-weight:600; color:var(--success);"><?= formatNumber((float)$ti['qty_accepted']) ?></td>
+                                <td class="text-right" style="color: <?= abs($ti['qty_diff']) > 0.001 ? 'var(--danger)' : 'var(--text-muted)' ?>;">
+                                    <?= abs($ti['qty_diff']) > 0.001 ? formatNumber($ti['qty_diff']) : '0' ?>
+                                </td>
+                                <td class="text-right"><?= formatRupiah((float)$ti['unit_price']) ?></td>
+                                <td class="text-right"><?= formatRupiah($ti['po_subtotal']) ?></td>
+                                <td class="text-right font-weight-bold"><?= formatRupiah($ti['gr_subtotal']) ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </tbody>
+                <tfoot>
+                    <tr style="background:#f8fafc;">
+                        <td colspan="6" class="text-right"><strong>Total Nilai PO vs GR (DPP):</strong></td>
+                        <td class="text-right"><strong><?= formatRupiah($twmPoTotal) ?></strong></td>
+                        <td class="text-right"><strong><?= formatRupiah($twmGrTotal) ?></strong></td>
+                    </tr>
+                    <tr style="background:#f8fafc;">
+                        <td colspan="7" class="text-right">DPP Tagihan Invoice (Subtotal) / PPN / Total Tagihan:</td>
+                        <td class="text-right">
+                            <strong><?= formatRupiah($invSubtotal) ?></strong> + <?= formatRupiah($invTax) ?> = <strong><?= formatRupiah($invTotal) ?></strong>
+                        </td>
+                    </tr>
+                    <tr style="background:#f8fafc; font-weight:700;">
+                        <td colspan="7" class="text-right">Selisih Nilai (DPP Invoice vs GR) &amp; Status Matching Aktual:</td>
+                        <td class="text-right" style="color: <?= $actualValueDiff > 1.0 ? 'var(--danger)' : 'var(--success)' ?>;">
+                            <?= formatRupiah($actualValueDiff) ?> (<?= $computedMatchStatus === 'matched' ? 'Matched' : e($computedMatchStatus) ?>)
+                        </td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+
+        <?php if ($computedMatchStatus !== 'matched' || (float)$inv['balance'] > 0): ?>
             <div style="margin-top: 12px; padding-top: 12px; border-top: 1px dashed #e2e8f0; display: flex; justify-content: space-between; align-items: center;">
                 <span style="font-size: 12px; color: #64748b;">Ada selisih harga/kuantitas atau barang retur vendor?</span>
                 <a href="index.php?page=expenditure_procurement/returns" class="btn btn-sm btn-outline-danger" style="font-size: 11.5px; text-decoration: none; padding: 4px 10px; border-radius: 4px; border: 1px solid #dc2626; color: #dc2626;">
@@ -224,33 +376,65 @@ include __DIR__ . '/../../includes/header.php';
 
 <!-- Jurnal Akuntansi Terkait -->
 <?php if (!empty($journals)): ?>
-    <div class="card">
-        <div class="card-header">
-            <span class="card-title">Jurnal Akuntansi Buku Besar Terkait</span>
+    <?php foreach ($journals as $jv):
+        $totDr = 0.0;
+        $totCr = 0.0;
+        foreach ($jv['lines'] as $jl) {
+            $totDr += (float)$jl['debit'];
+            $totCr += (float)$jl['credit'];
+        }
+        $isBalanced = abs($totDr - $totCr) < 0.01;
+    ?>
+        <div class="card">
+            <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                <span class="card-title">Jurnal Akuntansi: <code><?= e($jv['entry_number']) ?></code> (<?= formatDate($jv['entry_date']) ?>)</span>
+                <div style="display:flex; gap:8px; align-items:center;">
+                    <?= getStatusBadge($jv['status']) ?>
+                    <span class="badge <?= $isBalanced ? 'badge-success' : 'badge-danger' ?>">
+                        <?= $isBalanced ? '✓ Berimbang' : '✕ Tidak Berimbang' ?>
+                    </span>
+                </div>
+            </div>
+            <div class="card-body" style="padding:0;">
+                <div style="padding: 10px 16px; font-size: 12.5px; color: var(--text-muted); border-bottom: 1px solid #e2e8f0;">
+                    <?= e($jv['description']) ?>
+                </div>
+                <div class="table-responsive">
+                    <table class="table">
+                        <thead>
+                            <tr>
+                                <th>Kode Akun</th>
+                                <th>Nama Akun</th>
+                                <th>Keterangan Baris</th>
+                                <th class="text-right">Debit (Rp)</th>
+                                <th class="text-right">Kredit (Rp)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <?php foreach ($jv['lines'] as $jl): ?>
+                                <tr>
+                                    <td><code><?= e($jl['account_code']) ?></code></td>
+                                    <td><strong><?= e($jl['account_name']) ?></strong></td>
+                                    <td><?= e($jl['description'] ?: '-') ?></td>
+                                    <td class="text-right"><?= (float)$jl['debit'] > 0 ? formatRupiah((float)$jl['debit']) : '-' ?></td>
+                                    <td class="text-right"><?= (float)$jl['credit'] > 0 ? formatRupiah((float)$jl['credit']) : '-' ?></td>
+                                </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                        <tfoot>
+                            <tr style="background-color: #f8fafc; font-weight: 700;">
+                                <td colspan="3" class="text-right">
+                                    Total Jurnal (<?= $isBalanced ? 'Berimbang' : 'TIDAK BERIMBANG' ?>):
+                                </td>
+                                <td class="text-right" style="color: <?= $isBalanced ? 'var(--success)' : 'var(--danger)' ?>;"><?= formatRupiah($totDr) ?></td>
+                                <td class="text-right" style="color: <?= $isBalanced ? 'var(--success)' : 'var(--danger)' ?>;"><?= formatRupiah($totCr) ?></td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+            </div>
         </div>
-        <div class="table-responsive">
-            <table class="table">
-                <thead>
-                    <tr>
-                        <th>No. Voucher Jurnal</th>
-                        <th>Tanggal Jurnal</th>
-                        <th>Keterangan Jurnal</th>
-                        <th class="text-center">Status</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php foreach ($journals as $jv): ?>
-                        <tr>
-                            <td><code><?= e($jv['entry_number']) ?></code></td>
-                            <td><?= formatDate($jv['entry_date']) ?></td>
-                            <td><?= e($jv['description']) ?></td>
-                            <td class="text-center"><?= getStatusBadge($jv['status']) ?></td>
-                        </tr>
-                    <?php endforeach; ?>
-                </tbody>
-            </table>
-        </div>
-    </div>
+    <?php endforeach; ?>
 <?php endif; ?>
 
 <!-- Riwayat Pembayaran / Pelunasan -->

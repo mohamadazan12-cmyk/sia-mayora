@@ -10,13 +10,13 @@ $breadcrumbCategory = 'Pengeluaran';
 $db = getDbConnection();
 $user = currentUser();
 
-// Fetch GRs that don't have an invoice yet
+// Fetch GRs that don't have an active (non-cancelled) invoice yet
 $grList = $db->query("
     SELECT gr.*, s.name AS supplier_name, po.po_number, po.total_amount AS po_total
     FROM goods_receipts gr
     JOIN suppliers s ON gr.supplier_id = s.id
     JOIN purchase_orders po ON gr.purchase_order_id = po.id
-    LEFT JOIN supplier_invoices si ON gr.id = si.goods_receipt_id
+    LEFT JOIN supplier_invoices si ON gr.id = si.goods_receipt_id AND si.status != 'cancelled'
     WHERE gr.status IN ('accepted', 'partially_accepted') AND si.id IS NULL
     ORDER BY gr.id DESC
 ")->fetchAll();
@@ -70,9 +70,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_invoice'])) {
     $suppInvNum  = trim($_POST['supplier_invoice_number'] ?? '');
     $invoiceDate = trim($_POST['invoice_date'] ?? date('Y-m-d'));
     $dueDate     = trim($_POST['due_date'] ?? date('Y-m-d', strtotime('+30 days')));
-    $subtotal    = parseDecimal($_POST['subtotal'] ?? 0);
-    $taxAmount   = parseDecimal($_POST['tax_amount'] ?? 0);
-    $totalAmount = $subtotal + $taxAmount;
+    $subtotal    = round(parseDecimal($_POST['subtotal'] ?? 0), 2);
+    $taxAmount   = round(parseDecimal($_POST['tax_amount'] ?? 0), 2);
+    $totalAmount = round($subtotal + $taxAmount, 2);
     $taxInvoice  = trim($_POST['tax_invoice_number'] ?? '');
     $notes       = trim($_POST['notes'] ?? '');
 
@@ -81,24 +81,98 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_invoice'])) {
     }
     if (empty($suppInvNum)) {
         $errors[] = 'Nomor faktur dari pemasok (Vendor Invoice #) wajib diisi.';
+    } elseif (
+        mb_strlen($suppInvNum) < 3
+        || mb_strlen($suppInvNum) > 100
+        || !preg_match('/^[A-Za-z0-9][A-Za-z0-9\-\/\.\s_]{1,98}[A-Za-z0-9]$/', $suppInvNum)
+        || !preg_match('/\d/', $suppInvNum)
+    ) {
+        $errors[] = 'Format nomor faktur pemasok tidak valid. Minimal 3 karakter, harus mengandung angka, dan hanya boleh berisi huruf, angka, atau pemisah (- / . _).';
+    }
+    if ($subtotal <= 0) {
+        $errors[] = 'Nilai DPP (Subtotal) harus lebih besar dari 0.';
+    }
+    if ($taxAmount < 0) {
+        $errors[] = 'Nilai PPN / Pajak tidak boleh negatif.';
     }
     if ($totalAmount <= 0) {
         $errors[] = 'Nominal tagihan harus lebih besar dari 0.';
     }
 
+    if (empty($errors) && $selectedGr) {
+        // Early check for duplicate GR or duplicate supplier_invoice_number on same supplier
+        $stmtChkGr = $db->prepare("SELECT invoice_number FROM supplier_invoices WHERE goods_receipt_id = :gr_id AND status != 'cancelled' LIMIT 1");
+        $stmtChkGr->execute([':gr_id' => $selectedGr['id']]);
+        if ($existingInv = $stmtChkGr->fetchColumn()) {
+            $errors[] = "Dokumen GR {$selectedGr['gr_number']} sudah ditagihkan pada faktur {$existingInv} dan tidak dapat digunakan ulang.";
+        }
+
+        $stmtChkDup = $db->prepare("
+            SELECT invoice_number FROM supplier_invoices
+            WHERE supplier_id = :supp_id
+              AND LOWER(TRIM(supplier_invoice_number)) = LOWER(:supp_inv)
+              AND status != 'cancelled'
+            LIMIT 1
+        ");
+        $stmtChkDup->execute([
+            ':supp_id'  => $selectedGr['supplier_id'],
+            ':supp_inv' => $suppInvNum,
+        ]);
+        if ($dupInv = $stmtChkDup->fetchColumn()) {
+            $errors[] = "Nomor invoice pemasok '{$suppInvNum}' sudah tercatat untuk pemasok {$selectedGr['supplier_name']} pada faktur {$dupInv}.";
+        }
+    }
+
     if (empty($errors)) {
         $db->beginTransaction();
         try {
+            // Lock GR row and re-verify inside transaction to prevent double submit / race condition
+            $stmtLockGr = $db->prepare("SELECT id, status FROM goods_receipts WHERE id = :gr_id FOR UPDATE");
+            $stmtLockGr->execute([':gr_id' => $selectedGr['id']]);
+            $lockedGr = $stmtLockGr->fetch();
+            if (!$lockedGr || !in_array($lockedGr['status'], ['accepted', 'partially_accepted'], true)) {
+                throw new Exception("Dokumen GR {$selectedGr['gr_number']} tidak dalam status siap tagih.");
+            }
+
+            $stmtLockInvGr = $db->prepare("SELECT invoice_number FROM supplier_invoices WHERE goods_receipt_id = :gr_id AND status != 'cancelled' LIMIT 1 FOR UPDATE");
+            $stmtLockInvGr->execute([':gr_id' => $selectedGr['id']]);
+            if ($existingInv = $stmtLockInvGr->fetchColumn()) {
+                throw new Exception("Dokumen GR {$selectedGr['gr_number']} sudah ditagihkan pada faktur {$existingInv} (cegah penagihan ganda).");
+            }
+
+            $stmtLockDup = $db->prepare("
+                SELECT invoice_number FROM supplier_invoices
+                WHERE supplier_id = :supp_id
+                  AND LOWER(TRIM(supplier_invoice_number)) = LOWER(:supp_inv)
+                  AND status != 'cancelled'
+                LIMIT 1 FOR UPDATE
+            ");
+            $stmtLockDup->execute([
+                ':supp_id'  => $selectedGr['supplier_id'],
+                ':supp_inv' => $suppInvNum,
+            ]);
+            if ($dupInv = $stmtLockDup->fetchColumn()) {
+                throw new Exception("Nomor invoice pemasok '{$suppInvNum}' sudah digunakan pada faktur {$dupInv} untuk pemasok yang sama.");
+            }
+
             $invoiceNumber = generateDocNumber('VINV', 'supplier_invoices', 'invoice_number');
 
-            // Three-Way Match Calculation
-            $valueDiff = abs($totalAmount - $expectedTotal);
+            // Three-Way Match Calculation (DPP Invoice vs GR expected DPP, plus Qty PO vs GR)
+            $qtyDiff = 0.0;
+            foreach ($grItems as $gi) {
+                $qtyDiff += abs((float)$gi['qty_ordered'] - (float)$gi['qty_accepted']);
+            }
+            $qtyDiff = round($qtyDiff, 2);
+            $valueDiff = round(abs($subtotal - $expectedTotal), 2);
             $matchStatus = 'matched';
-            $matchNotes = 'Kuantitas dan nilai tagihan sesuai dengan PO dan GR.';
+            $matchNotes = 'Kuantitas dan nilai DPP tagihan sesuai dengan PO dan GR.';
 
             if ($valueDiff > 1.0) { // Tolerance Rp 1
                 $matchStatus = 'price_discrepancy';
-                $matchNotes = "Terdapat selisih nilai sebesar " . formatRupiah($valueDiff) . " antara tagihan pemasok (" . formatRupiah($totalAmount) . ") dan nilai barang GR (" . formatRupiah($expectedTotal) . ").";
+                $matchNotes = "Terdapat selisih nilai DPP sebesar " . formatRupiah($valueDiff) . " antara tagihan pemasok (" . formatRupiah($subtotal) . ") dan nilai barang GR (" . formatRupiah($expectedTotal) . ").";
+            } elseif ($qtyDiff > 0.001) {
+                $matchStatus = 'qty_discrepancy';
+                $matchNotes = "Terdapat selisih kuantitas PO vs GR sebesar " . formatNumber($qtyDiff) . " unit dengan nilai DPP tagihan sesuai GR (" . formatRupiah($subtotal) . ").";
             }
 
             // Insert Supplier Invoice
@@ -134,13 +208,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_invoice'])) {
                 INSERT INTO three_way_matches 
                 (supplier_invoice_id, purchase_order_id, goods_receipt_id, match_status, qty_diff, value_diff, notes, verified_by, verified_at, created_at)
                 VALUES 
-                (:inv_id, :po_id, :gr_id, :status, 0, :val_diff, :notes, :verified_by, NOW(), NOW())
+                (:inv_id, :po_id, :gr_id, :status, :qty_diff, :val_diff, :notes, :verified_by, NOW(), NOW())
             ");
             $stmtTwm->execute([
                 ':inv_id'      => $invId,
                 ':po_id'       => $selectedGr['po_id'],
                 ':gr_id'       => $selectedGr['id'],
                 ':status'      => $matchStatus,
+                ':qty_diff'    => $qtyDiff,
                 ':val_diff'    => $valueDiff,
                 ':notes'       => $matchNotes,
                 ':verified_by' => $user['id'],
@@ -165,8 +240,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_invoice'])) {
             ]);
 
             // Automatic Internal Accounting Journal (PRD 13: Procurement / GR)
-            // Debit: Persediaan Bahan Baku (Akun 1310)
-            // Credit: Utang Usaha (Akun 2100 / 2-1100)
+            // Debit: Persediaan Bahan Baku (Akun 1310) = DPP (subtotal)
+            // Debit: Utang Perpajakan PPN Keluaran & PPh (Akun 2-1300) = PPN Masukan (taxAmount, if > 0)
+            // Credit: Utang Usaha (Akun 2100 / 2-1100) = totalAmount
             $accPersediaan = JournalService::requireAccountIdByCode('1310', $db);
             $accUtang      = JournalService::requireAccountIdByCode(['2100', '2-1100'], $db);
 
@@ -174,15 +250,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_invoice'])) {
                 [
                     'account_id'  => $accPersediaan,
                     'description' => "Penerimaan persediaan bahan baku {$selectedGr['gr_number']} ({$suppInvNum})",
-                    'debit'       => $totalAmount,
+                    'debit'       => $subtotal,
                     'credit'      => 0.00,
                 ],
-                [
-                    'account_id'  => $accUtang,
-                    'description' => "Pengakuan utang pemasok {$selectedGr['supplier_name']} ({$voucherNumber})",
-                    'debit'       => 0.00,
-                    'credit'      => $totalAmount,
-                ],
+            ];
+
+            if ($taxAmount > 0) {
+                $accPajak = JournalService::requireAccountIdByCode(['2-1300', '2300'], $db);
+                $journalLines[] = [
+                    'account_id'  => $accPajak,
+                    'description' => "PPN Masukan Faktur Pemasok {$suppInvNum}" . ($taxInvoice !== '' ? " (FP: {$taxInvoice})" : ''),
+                    'debit'       => $taxAmount,
+                    'credit'      => 0.00,
+                ];
+            }
+
+            $journalLines[] = [
+                'account_id'  => $accUtang,
+                'description' => "Pengakuan utang pemasok {$selectedGr['supplier_name']} ({$voucherNumber})",
+                'debit'       => 0.00,
+                'credit'      => $totalAmount,
             ];
 
             JournalService::createEntry(
@@ -290,7 +377,7 @@ include __DIR__ . '/../../includes/header.php';
 
 <?php if ($selectedGr): ?>
     <!-- Step 2: Review comparison & enter Vendor Invoice -->
-    <form action="index.php?page=expenditure_procurement/invoice_create&gr_id=<?= $selectedGr['id'] ?>" method="POST">
+    <form id="supplier-invoice-form" action="index.php?page=expenditure_procurement/invoice_create&gr_id=<?= $selectedGr['id'] ?>" method="POST">
         <?= csrfField() ?>
         <input type="hidden" name="goods_receipt_id" value="<?= $selectedGr['id'] ?>">
 
@@ -303,49 +390,63 @@ include __DIR__ . '/../../includes/header.php';
                     <div class="col-md-4">
                         <div class="form-group">
                             <label class="form-label required">Nomor Invoice Pemasok</label>
-                            <input type="text" name="supplier_invoice_number" class="form-control" placeholder="Nomor faktur fisik vendor..." required>
+                            <input type="text" name="supplier_invoice_number" class="form-control"
+                                   value="<?= e($_POST['supplier_invoice_number'] ?? '') ?>"
+                                   minlength="3" maxlength="100"
+                                   placeholder="Contoh: INV-2026-001 atau 1829102930" required>
+                            <div class="form-text">Minimal 3 karakter, mengandung angka, unik per pemasok.</div>
                         </div>
                     </div>
                     <div class="col-md-4">
                         <div class="form-group">
                             <label class="form-label required">Tanggal Faktur</label>
-                            <input type="date" name="invoice_date" class="form-control" value="<?= date('Y-m-d') ?>" required>
+                            <input type="date" id="inv_date_input" name="invoice_date" class="form-control" value="<?= e($_POST['invoice_date'] ?? date('Y-m-d')) ?>" required>
                         </div>
                     </div>
                     <div class="col-md-4">
                         <div class="form-group">
                             <label class="form-label required">Tanggal Jatuh Tempo</label>
                             <?php $dueDefault = date('Y-m-d', strtotime('+' . ($selectedGr['payment_terms_days'] ?: 30) . ' days')); ?>
-                            <input type="date" name="due_date" class="form-control" value="<?= $dueDefault ?>" required>
+                            <input type="date" id="due_date_input" name="due_date" class="form-control" value="<?= e($_POST['due_date'] ?? $dueDefault) ?>" required>
                         </div>
                     </div>
                 </div>
 
                 <div class="form-row">
-                    <div class="col-md-4">
+                    <div class="col-md-3">
                         <div class="form-group">
                             <label class="form-label required">Nilai Tagihan DPP (Subtotal Rp)</label>
-                            <input type="text" name="subtotal" class="form-control" value="<?= formatNumber($expectedTotal) ?>" required>
-                            <div class="form-text">Nilai acuan dari GR: <?= formatRupiah($expectedTotal) ?></div>
+                            <input type="text" id="subtotal_input" name="subtotal" class="form-control" value="<?= e($_POST['subtotal'] ?? formatNumber($expectedTotal)) ?>" required>
+                            <div class="form-text">Acuan DPP GR: <?= formatRupiah($expectedTotal) ?></div>
                         </div>
                     </div>
-                    <div class="col-md-4">
+                    <div class="col-md-3">
                         <div class="form-group">
                             <label class="form-label">PPN / Pajak (Rp)</label>
-                            <input type="text" name="tax_amount" class="form-control" value="0">
+                            <input type="text" id="tax_input" name="tax_amount" class="form-control" value="<?= e($_POST['tax_amount'] ?? '0') ?>">
+                            <label style="display:flex; align-items:center; gap:6px; margin-top:6px; font-size:12px; cursor:pointer;">
+                                <input type="checkbox" id="auto_ppn_chk"> Hitung PPN 11% otomatis
+                            </label>
                         </div>
                     </div>
-                    <div class="col-md-4">
+                    <div class="col-md-3">
+                        <div class="form-group">
+                            <label class="form-label">Total Tagihan (DPP + PPN)</label>
+                            <input type="text" id="total_preview_input" class="form-control" readonly style="background:#f8fafc; font-weight:700; color:#0f172a;" value="<?= formatRupiah($expectedTotal) ?>">
+                            <div id="diff_preview_text" class="form-text">Selisih DPP vs GR: Rp 0</div>
+                        </div>
+                    </div>
+                    <div class="col-md-3">
                         <div class="form-group">
                             <label class="form-label">Nomor Faktur Pajak (Opsional)</label>
-                            <input type="text" name="tax_invoice_number" class="form-control" placeholder="010.000-XX.XXXXXXXX">
+                            <input type="text" name="tax_invoice_number" class="form-control" value="<?= e($_POST['tax_invoice_number'] ?? '') ?>" placeholder="010.000-XX.XXXXXXXX">
                         </div>
                     </div>
                 </div>
 
                 <div class="form-group">
                     <label class="form-label">Catatan Tambahan</label>
-                    <input type="text" name="notes" class="form-control" placeholder="Catatan tagihan atau nomor rekening pembayaran vendor">
+                    <input type="text" name="notes" class="form-control" value="<?= e($_POST['notes'] ?? '') ?>" placeholder="Catatan tagihan atau nomor rekening pembayaran vendor">
                 </div>
             </div>
         </div>
@@ -359,29 +460,40 @@ include __DIR__ . '/../../includes/header.php';
                     <thead>
                         <tr>
                             <th>Barang / Bahan</th>
-                            <th class="text-right">Kuantitas Pesan (PO)</th>
-                            <th class="text-right" style="color: var(--success);">Diterima (GR)</th>
+                            <th class="text-right">Qty Pesan (PO)</th>
+                            <th class="text-right" style="color: var(--success);">Qty Diterima (GR)</th>
+                            <th class="text-right">Selisih Qty</th>
                             <th class="text-right">Harga Satuan PO</th>
-                            <th class="text-right">Nilai Diharapkan</th>
+                            <th class="text-right">Nominal PO</th>
+                            <th class="text-right">Nominal GR</th>
                         </tr>
                     </thead>
                     <tbody>
-                        <?php foreach ($grItems as $gi): ?>
+                        <?php $expectedPoTotal = 0.0; foreach ($grItems as $gi):
+                            $poLineTotal = (float)$gi['qty_ordered'] * (float)$gi['unit_price'];
+                            $expectedPoTotal += $poLineTotal;
+                            $lineQtyDiff = (float)$gi['qty_ordered'] - (float)$gi['qty_accepted'];
+                        ?>
                             <tr>
                                 <td>
                                     <strong><?= e($gi['item_name']) ?></strong><br>
-                                    <code><?= e($gi['item_code']) ?></code> (<?= e($gi['unit_name']) ?>)
+                                    <code><?= e($gi['item_code']) ?></code> (<?= e($gi['unit_name'] ?: 'unit') ?>)
                                 </td>
                                 <td class="text-right"><?= formatNumber($gi['qty_ordered']) ?></td>
                                 <td class="text-right" style="font-weight: 700; color: var(--success);"><?= formatNumber($gi['qty_accepted']) ?></td>
+                                <td class="text-right" style="color: <?= abs($lineQtyDiff) > 0.001 ? 'var(--danger)' : 'var(--text-muted)' ?>;">
+                                    <?= abs($lineQtyDiff) > 0.001 ? formatNumber($lineQtyDiff) : '0' ?>
+                                </td>
                                 <td class="text-right"><?= formatRupiah($gi['unit_price']) ?></td>
+                                <td class="text-right"><?= formatRupiah($poLineTotal) ?></td>
                                 <td class="text-right" style="font-weight: 600;"><?= formatRupiah($gi['expected_subtotal']) ?></td>
                             </tr>
                         <?php endforeach; ?>
                     </tbody>
                     <tfoot>
                         <tr style="background-color: #f8fafc; font-weight: 700;">
-                            <td colspan="4" class="text-right">TOTAL NILAI GR YANG DIHARAPKAN:</td>
+                            <td colspan="5" class="text-right">TOTAL NILAI PO / GR (DPP):</td>
+                            <td class="text-right"><?= formatRupiah($expectedPoTotal) ?></td>
                             <td class="text-right" style="color: var(--primary); font-size: 14px;"><?= formatRupiah($expectedTotal) ?></td>
                         </tr>
                     </tfoot>
@@ -389,14 +501,94 @@ include __DIR__ . '/../../includes/header.php';
             </div>
             <div class="card-footer" style="display: flex; justify-content: space-between; align-items: center;">
                 <span class="form-text" style="color: var(--text-muted); font-size: 12px;">
-                    ℹ️ <em>Three-way match akan otomatis memeriksa kesesuaian nilai dan menerbitkan AP Voucher serta jurnal akuntansi.</em>
+                    ℹ️ <em>Three-way match membandingkan kuantitas PO vs GR serta DPP tagihan vs nilai GR, lalu menerbitkan AP Voucher &amp; jurnal berimbang.</em>
                 </span>
-                <button type="submit" name="submit_invoice" value="1" class="btn btn-primary">
-                    ✓ Validasi Three-Way Match & Terbitkan Utang (AP)
+                <button type="submit" id="btn-submit-invoice" name="submit_invoice" value="1" class="btn btn-primary">
+                    ✓ Validasi Three-Way Match &amp; Terbitkan Utang (AP)
                 </button>
             </div>
         </div>
     </form>
+    <script>
+    (function() {
+        var form = document.getElementById('supplier-invoice-form');
+        var submitBtn = document.getElementById('btn-submit-invoice');
+        var subInput = document.getElementById('subtotal_input');
+        var taxInput = document.getElementById('tax_input');
+        var autoPpn = document.getElementById('auto_ppn_chk');
+        var totPreview = document.getElementById('total_preview_input');
+        var diffText = document.getElementById('diff_preview_text');
+        var expectedGr = <?= json_encode(round($expectedTotal, 2)) ?>;
+
+        function parseIdNum(val) {
+            if (!val) return 0;
+            var s = String(val).replace(/[^\d.,\-]/g, '');
+            if (!s || s === '-') return 0;
+            var hasDot = s.indexOf('.') !== -1;
+            var hasComma = s.indexOf(',') !== -1;
+            if (hasDot && hasComma) {
+                if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
+                    s = s.replace(/\./g, '').replace(',', '.');
+                } else {
+                    s = s.replace(/,/g, '');
+                }
+            } else if (hasDot) {
+                if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) {
+                    s = s.replace(/\./g, '');
+                }
+            } else if (hasComma) {
+                if (/^-?\d{1,3}(,\d{3})+$/.test(s)) {
+                    s = s.replace(/,/g, '');
+                } else {
+                    s = s.replace(',', '.');
+                }
+            }
+            var n = parseFloat(s);
+            return isNaN(n) ? 0 : n;
+        }
+
+        function fmtRp(n) {
+            return 'Rp ' + Math.round(n).toLocaleString('id-ID');
+        }
+
+        function recalc() {
+            var sub = parseIdNum(subInput.value);
+            if (autoPpn && autoPpn.checked) {
+                var ppn = Math.round(sub * 0.11);
+                taxInput.value = ppn.toLocaleString('id-ID');
+            }
+            var tax = parseIdNum(taxInput.value);
+            var tot = sub + tax;
+            totPreview.value = fmtRp(tot);
+            var diff = Math.abs(sub - expectedGr);
+            diffText.textContent = 'Selisih DPP vs GR: ' + fmtRp(diff);
+            diffText.style.color = diff > 1 ? '#dc2626' : '#16a34a';
+        }
+
+        if (subInput && taxInput) {
+            subInput.addEventListener('input', recalc);
+            taxInput.addEventListener('input', function() {
+                if (autoPpn && autoPpn.checked) autoPpn.checked = false;
+                recalc();
+            });
+            if (autoPpn) autoPpn.addEventListener('change', recalc);
+            recalc();
+        }
+
+        if (form && submitBtn) {
+            var submitted = false;
+            form.addEventListener('submit', function(e) {
+                if (submitted) {
+                    e.preventDefault();
+                    return false;
+                }
+                submitted = true;
+                submitBtn.disabled = true;
+                submitBtn.textContent = 'Menyimpan Faktur...';
+            });
+        }
+    })();
+    </script>
 <?php endif; ?>
 
 <?php include __DIR__ . '/../../includes/footer.php'; ?>
