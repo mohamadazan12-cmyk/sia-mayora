@@ -130,6 +130,7 @@ if (!function_exists('hppFetchOrdersWithMetrics')) {
                    COALESCE(u.name, 'Unit') AS unit_name,
                    DATE_FORMAT(COALESCE(pdo.actual_end, pdo.planned_end, pdo.created_at), '%Y-%m') AS period_ym,
                    (SELECT COUNT(*) FROM approvals a WHERE a.entity_type = 'production_hpp' AND a.entity_id = pdo.id AND a.decision = 'approved') AS is_verified,
+                   (SELECT a2.decision FROM approvals a2 WHERE a2.entity_type = 'production_hpp' AND a2.entity_id = pdo.id ORDER BY a2.id DESC LIMIT 1) AS latest_approval_decision,
                    (SELECT COALESCE(SUM(mii.qty * COALESCE(i2.cost_price, 0)), 0)
                     FROM material_issue_items mii
                     JOIN material_issues mi ON mii.material_issue_id = mi.id
@@ -221,4 +222,165 @@ if (!function_exists('hppComputeTrendSixMonths')) {
         return array_values($buckets);
     }
 }
+
+if (!function_exists('hppValidateAuthorizationEligibility')) {
+    /**
+     * Validasi kelayakan otorisasi HPP:
+     * - Status produksi harus 'completed' dan output baik aktual > 0
+     * - Tidak ada kegagalan QC (jika ada catatan QC, harus lulus / pass)
+     * - Komponen biaya BBL, BTKL, BOP lengkap (> 0) dan bukan sekadar estimasi historis
+     * - Total HPP = BBL + BTKL + BOP
+     */
+    function hppValidateAuthorizationEligibility(PDO $db, array $pdoRow, array $metrics) {
+        $reasons = [];
+        $pdoId = (int)($pdoRow['id'] ?? 0);
+
+        if (($pdoRow['status'] ?? '') !== 'completed') {
+            $reasons[] = 'Status produksi SPK belum selesai (completed).';
+        }
+        if (empty($metrics['has_actual_output']) || (float)($metrics['actual_qty'] ?? 0) <= 0) {
+            $reasons[] = 'Output baik aktual produksi masih 0.';
+        }
+
+        // Cek QC Inspections jika ada pada SPK / output produksi terkait
+        $stmtQc = $db->prepare("
+            SELECT result FROM qc_inspections
+            WHERE (ref_type = 'production' AND ref_id = :pid1)
+               OR (ref_type = 'production' AND ref_id IN (SELECT id FROM production_outputs WHERE production_order_id = :pid2))
+        ");
+        $stmtQc->execute([':pid1' => $pdoId, ':pid2' => $pdoId]);
+        $qcResults = $stmtQc->fetchAll(PDO::FETCH_COLUMN);
+        if (!empty($qcResults)) {
+            $hasPass = false;
+            $hasFail = false;
+            foreach ($qcResults as $res) {
+                if (in_array($res, ['pass', 'conditional'], true)) $hasPass = true;
+                if ($res === 'fail') $hasFail = true;
+            }
+            if ($hasFail && !$hasPass) {
+                $reasons[] = 'Hasil inspeksi QC menyatakan FAIL.';
+            } elseif (!$hasPass) {
+                $reasons[] = 'Inspeksi QC masih berstatus pending.';
+            }
+        }
+
+        if ((float)$metrics['cost_bbl'] <= 0) {
+            $reasons[] = 'Komponen Biaya Bahan Baku Langsung (BBL) belum lengkap (Rp 0).';
+        }
+        if ((float)$metrics['cost_btkl'] <= 0) {
+            $reasons[] = 'Komponen Biaya Tenaga Kerja Langsung (BTKL) belum lengkap (Rp 0).';
+        }
+        if ((float)$metrics['cost_bop'] <= 0) {
+            $reasons[] = 'Komponen Biaya Overhead Pabrik (BOP) belum lengkap (Rp 0).';
+        }
+        if (!empty($metrics['is_historical_estimate'])) {
+            $reasons[] = 'Biaya masih berupa estimasi historis, belum didukung transaksi biaya aktual.';
+        }
+
+        $sumParts = round((float)$metrics['cost_bbl'] + (float)$metrics['cost_btkl'] + (float)$metrics['cost_bop'], 2);
+        if (abs($sumParts - (float)$metrics['cost_total']) > 0.01 || (float)$metrics['cost_total'] <= 0) {
+            $reasons[] = 'Total HPP tidak sesuai dengan penjumlahan BBL + BTKL + BOP.';
+        }
+
+        return [
+            'eligible' => empty($reasons),
+            'reasons'  => $reasons,
+        ];
+    }
+}
+
+if (!function_exists('hppGetApprovalWorkflowState')) {
+    /**
+     * Ambil state workflow otorisasi HPP (unsubmitted / pending / approved / rejected),
+     * identitas pemeriksa (Finance), penyetuju/penolak (Manager), waktu, dan jurnal final.
+     */
+    function hppGetApprovalWorkflowState(PDO $db, int $pdoId) {
+        $stmt = $db->prepare("
+            SELECT a.*, u.full_name AS actor_name
+            FROM approvals a
+            LEFT JOIN users u ON a.approved_by = u.id
+            WHERE a.entity_type = 'production_hpp' AND a.entity_id = :id
+            ORDER BY a.id ASC
+        ");
+        $stmt->execute([':id' => $pdoId]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $state = 'unsubmitted';
+        $submittedBy = null;
+        $submittedByName = null;
+        $submittedAt = null;
+        $submitNotes = null;
+        $decidedBy = null;
+        $decidedByName = null;
+        $decidedAt = null;
+        $decisionNotes = null;
+
+        foreach ($rows as $r) {
+            if ($r['decision'] === 'pending') {
+                $state = 'pending';
+                $submittedBy = $r['approved_by'] ? (int)$r['approved_by'] : null;
+                $submittedByName = $r['actor_name'] ?: null;
+                $submittedAt = $r['created_at'];
+                $submitNotes = $r['reason'];
+                $decidedBy = null;
+                $decidedByName = null;
+                $decidedAt = null;
+                $decisionNotes = null;
+            } elseif ($r['decision'] === 'approved') {
+                $state = 'approved';
+                $decidedBy = $r['approved_by'] ? (int)$r['approved_by'] : null;
+                $decidedByName = $r['actor_name'] ?: null;
+                $decidedAt = $r['decided_at'] ?: $r['created_at'];
+                $decisionNotes = $r['reason'];
+            } elseif ($r['decision'] === 'rejected') {
+                $state = 'rejected';
+                $decidedBy = $r['approved_by'] ? (int)$r['approved_by'] : null;
+                $decidedByName = $r['actor_name'] ?: null;
+                $decidedAt = $r['decided_at'] ?: $r['created_at'];
+                $decisionNotes = $r['reason'];
+            }
+        }
+
+        // Fallback audit_logs untuk submitted_by jika approval lama tidak mengisi approved_by saat pending
+        if ($submittedBy === null && $state !== 'unsubmitted') {
+            $stmtSub = $db->prepare("
+                SELECT al.user_id, al.created_at, u.full_name
+                FROM audit_logs al
+                LEFT JOIN users u ON al.user_id = u.id
+                WHERE al.action = 'submit_hpp_verification' AND al.entity_type = 'production_orders' AND al.entity_id = :id
+                ORDER BY al.id DESC LIMIT 1
+            ");
+            $stmtSub->execute([':id' => $pdoId]);
+            if ($sub = $stmtSub->fetch(PDO::FETCH_ASSOC)) {
+                $submittedBy = (int)$sub['user_id'];
+                $submittedByName = $sub['full_name'];
+                $submittedAt = $submittedAt ?: $sub['created_at'];
+            }
+        }
+
+        $stmtJ = $db->prepare("
+            SELECT id, entry_number, status, posted_at
+            FROM journal_entries
+            WHERE ref_type = 'production_hpp' AND ref_id = :id AND status != 'reversed'
+            ORDER BY id DESC LIMIT 1
+        ");
+        $stmtJ->execute([':id' => $pdoId]);
+        $jRow = $stmtJ->fetch(PDO::FETCH_ASSOC);
+
+        return [
+            'state'             => $state,
+            'submitted_by'      => $submittedBy,
+            'submitted_by_name' => $submittedByName,
+            'submitted_at'      => $submittedAt,
+            'submit_notes'      => $submitNotes,
+            'decided_by'        => $decidedBy,
+            'decided_by_name'   => $decidedByName,
+            'decided_at'        => $decidedAt,
+            'decision_notes'    => $decisionNotes,
+            'journal_id'        => $jRow ? (int)$jRow['id'] : null,
+            'journal_number'    => $jRow ? $jRow['entry_number'] : null,
+        ];
+    }
+}
+
 

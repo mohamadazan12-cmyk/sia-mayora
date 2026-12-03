@@ -46,10 +46,12 @@ $cfLabels = json_encode(array_column($monthlyCashflow, 'month_label'));
 $cfInSeries = json_encode(array_map(function($v) { return round($v / 1000000, 1); }, array_column($monthlyCashflow, 'cash_in')));
 $cfOutSeries = json_encode(array_map(function($v) { return round($v / 1000000, 1); }, array_column($monthlyCashflow, 'cash_out')));
 
-// Status Keseimbangan Jurnal Akuntansi
+// Status Keseimbangan Jurnal Akuntansi (hanya jurnal POSTED yang memengaruhi Buku Besar)
 $journalTotals = $db->query("
-    SELECT COALESCE(SUM(debit), 0) AS total_debit, COALESCE(SUM(credit), 0) AS total_credit
-    FROM journal_entry_lines
+    SELECT COALESCE(SUM(jel.debit), 0) AS total_debit, COALESCE(SUM(jel.credit), 0) AS total_credit
+    FROM journal_entry_lines jel
+    JOIN journal_entries je ON jel.journal_entry_id = je.id
+    WHERE je.status = 'posted'
 ")->fetch();
 $totalDebit = (float)($journalTotals['total_debit'] ?? 0);
 $totalCredit = (float)($journalTotals['total_credit'] ?? 0);
