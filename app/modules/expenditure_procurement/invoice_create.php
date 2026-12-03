@@ -222,26 +222,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_invoice'])) {
             ]);
 
             // Create AP Voucher (Pengakuan Utang Resmi)
+            // Jika ada selisih Three-Way Matching, status voucher tetap 'draft' & jurnal belum diposting sampai ada otorisasi Manager/Admin
+            $isMatched = ($matchStatus === 'matched');
             $voucherNumber = generateDocNumber('AP', 'ap_vouchers', 'voucher_number');
             $stmtApv = $db->prepare("
                 INSERT INTO ap_vouchers 
                 (voucher_number, supplier_invoice_id, supplier_id, voucher_date, amount, notes, status, created_by, created_at)
                 VALUES 
-                (:vouch_num, :inv_id, :supp_id, :vouch_date, :amount, :notes, 'verified', :created_by, NOW())
+                (:vouch_num, :inv_id, :supp_id, :vouch_date, :amount, :notes, :vouch_status, :created_by, NOW())
             ");
             $stmtApv->execute([
-                ':vouch_num'   => $voucherNumber,
-                ':inv_id'      => $invId,
-                ':supp_id'     => $selectedGr['supplier_id'],
-                ':vouch_date'  => $invoiceDate,
-                ':amount'      => $totalAmount,
-                ':notes'       => 'Pencatatan utang usaha pemasok dari ' . $selectedGr['gr_number'],
-                ':created_by'  => $user['id'],
+                ':vouch_num'    => $voucherNumber,
+                ':inv_id'       => $invId,
+                ':supp_id'      => $selectedGr['supplier_id'],
+                ':vouch_date'   => $invoiceDate,
+                ':amount'       => $totalAmount,
+                ':notes'        => 'Pencatatan utang usaha pemasok dari ' . $selectedGr['gr_number'],
+                ':vouch_status' => $isMatched ? 'verified' : 'draft',
+                ':created_by'   => $user['id'],
             ]);
 
             // Automatic Internal Accounting Journal (PRD 13: Procurement / GR)
             // Debit: Persediaan Bahan Baku (Akun 1310) = DPP (subtotal)
-            // Debit: Utang Perpajakan PPN Keluaran & PPh (Akun 2-1300) = PPN Masukan (taxAmount, if > 0)
+            // Debit: PPN Masukan / Pajak Dibayar Dimuka (Akun 1400) = PPN Masukan (taxAmount, if > 0)
             // Credit: Utang Usaha (Akun 2100 / 2-1100) = totalAmount
             $accPersediaan = JournalService::requireAccountIdByCode('1310', $db);
             $accUtang      = JournalService::requireAccountIdByCode(['2100', '2-1100'], $db);
@@ -256,7 +259,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_invoice'])) {
             ];
 
             if ($taxAmount > 0) {
-                $accPajak = JournalService::requireAccountIdByCode(['2-1300', '2300'], $db);
+                $accPajak = JournalService::getAccountIdByCode(['1400', '1410', '1-1400'], $db);
+                if (!$accPajak) {
+                    $db->prepare("INSERT INTO accounts (code, name, type, parent_id, is_active, created_at, updated_at) VALUES ('1400', 'PPN Masukan (Pajak Dibayar Dimuka)', 'asset', NULL, 1, NOW(), NOW())")->execute();
+                    $accPajak = (int)$db->lastInsertId();
+                }
                 $journalLines[] = [
                     'account_id'  => $accPajak,
                     'description' => "PPN Masukan Faktur Pemasok {$suppInvNum}" . ($taxInvoice !== '' ? " (FP: {$taxInvoice})" : ''),
@@ -280,20 +287,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_invoice'])) {
                 "Pencatatan Faktur Pemasok {$suppInvNum} & AP Voucher {$voucherNumber}",
                 $journalLines,
                 $user['id'],
-                true,
+                $isMatched,
                 $db
             );
+
+            if (!$isMatched && class_exists('ApprovalService')) {
+                ApprovalService::submit('supplier_invoice', $invId, $invoiceNumber, $matchNotes, $db);
+            }
 
             logAudit($user['id'], 'create', 'supplier_invoices', $invId, null, [
                 'invoice_number' => $invoiceNumber,
                 'total_amount'   => $totalAmount,
                 'match_status'   => $matchStatus,
                 'voucher_number' => $voucherNumber,
+                'auto_posted'    => $isMatched,
             ]);
 
             $db->commit();
 
-            setFlash('success', "Faktur Pemasok {$invoiceNumber} dan AP Voucher {$voucherNumber} berhasil dibuat dengan status {$matchStatus}.");
+            if ($isMatched) {
+                setFlash('success', "Faktur Pemasok {$invoiceNumber} dan AP Voucher {$voucherNumber} berhasil dibuat dengan status {$matchStatus}.");
+            } else {
+                setFlash('warning', "Faktur Pemasok {$invoiceNumber} tersimpan dengan status DISPUTED ({$matchStatus}). Posting AP Voucher & Jurnal diblokir menunggu otorisasi Manager/Admin.");
+            }
             header('Location: index.php?page=expenditure_procurement/invoice_detail&id=' . $invId);
             exit;
         } catch (Exception $e) {

@@ -79,7 +79,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':id'     => $invId,
             ]);
 
-            // 2. Reverse Accounting Journal Entry via JournalService
+            // 2. Reverse Posted Journal Entry or Cancel Draft Journal Entry
             JournalService::reverseEntryByRef(
                 'supplier_invoice',
                 $invId,
@@ -87,6 +87,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $user['id'],
                 $db
             );
+            $db->prepare("
+                UPDATE journal_entries
+                SET status = 'cancelled', updated_at = NOW(), updated_by = :uid
+                WHERE ref_type = 'supplier_invoice' AND ref_id = :id AND status = 'draft'
+            ")->execute([':uid' => $user['id'], ':id' => $invId]);
 
             // 3. Update Invoice status to cancelled
             $db->prepare("
@@ -107,6 +112,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $db->commit();
             setFlash('success', "Faktur Pemasok {$inv['invoice_number']} berhasil dibatalkan beserta pembalikan voucher utang dan jurnal buku besar.");
+            header("Location: index.php?page=expenditure_procurement/invoice_detail&id={$invId}");
+            exit;
+        } elseif ($action === 'authorize_discrepancy') {
+            if (!in_array($user['role_code'] ?? '', ['admin', 'manager'], true)) {
+                throw new Exception('Hanya Manager atau Admin yang berwenang mengotorisasi selisih Three-Way Matching.');
+            }
+            if ($inv['status'] !== 'disputed') {
+                throw new Exception('Faktur ini tidak berada dalam status sengketa (disputed).');
+            }
+            $authReason = trim($_POST['discrepancy_reason'] ?? '');
+            if (empty($authReason)) {
+                throw new Exception('Alasan / catatan otorisasi selisih wajib diisi.');
+            }
+
+            $db->beginTransaction();
+
+            $db->prepare("
+                UPDATE supplier_invoices
+                SET status = 'verified', discrepancy_reason = :reason, updated_at = NOW(), updated_by = :uid
+                WHERE id = :id
+            ")->execute([':reason' => $authReason, ':uid' => $user['id'], ':id' => $invId]);
+
+            $db->prepare("
+                UPDATE ap_vouchers
+                SET status = 'verified', updated_at = NOW(), updated_by = :uid
+                WHERE supplier_invoice_id = :id AND status = 'draft'
+            ")->execute([':uid' => $user['id'], ':id' => $invId]);
+
+            $db->prepare("
+                UPDATE journal_entries
+                SET status = 'posted', posted_by = :uid, posted_at = NOW(), updated_at = NOW(), updated_by = :uid2
+                WHERE ref_type = 'supplier_invoice' AND ref_id = :id AND status = 'draft'
+            ")->execute([':uid' => $user['id'], ':uid2' => $user['id'], ':id' => $invId]);
+
+            if (class_exists('ApprovalService')) {
+                ApprovalService::approve('supplier_invoice', $invId, $inv['invoice_number'], $user['id'], $authReason, $db);
+            }
+
+            logAudit($user['id'], 'authorize_discrepancy', 'supplier_invoices', $invId, ['status' => 'disputed'], [
+                'status'             => 'verified',
+                'discrepancy_reason' => $authReason,
+            ]);
+
+            $db->commit();
+            setFlash('success', "Selisih Three-Way Matching untuk {$inv['invoice_number']} telah diotorisasi. AP Voucher dan Jurnal resmi diposting.");
             header("Location: index.php?page=expenditure_procurement/invoice_detail&id={$invId}");
             exit;
         }
@@ -228,10 +278,16 @@ include __DIR__ . '/../../includes/header.php';
     <div class="page-actions" style="display: flex; gap: 8px; flex-wrap: wrap;">
         <a href="index.php?page=expenditure_procurement/invoices" class="btn btn-secondary">&laquo; Kembali</a>
         
-        <?php if ($inv['status'] !== 'cancelled' && (float)$inv['balance'] > 0): ?>
+        <?php if (in_array($inv['status'], ['verified', 'matched', 'partially_paid'], true) && (float)$inv['balance'] > 0): ?>
             <a href="index.php?page=expenditure_procurement/payment_create&invoice_id=<?= $inv['id'] ?>" class="btn btn-success">
                 💳 Bayar Utang Pemasok
             </a>
+        <?php endif; ?>
+
+        <?php if ($inv['status'] === 'disputed' && in_array($user['role_code'] ?? '', ['admin', 'manager'], true)): ?>
+            <button type="button" class="btn btn-primary" onclick="openModal('authorize-discrepancy-modal')">
+                ✓ Otorisasi &amp; Posting Selisih
+            </button>
         <?php endif; ?>
 
         <?php if ($inv['status'] !== 'cancelled' && (float)$inv['paid_amount'] <= 0): ?>
@@ -241,6 +297,12 @@ include __DIR__ . '/../../includes/header.php';
         <?php endif; ?>
     </div>
 </div>
+
+<?php if ($inv['status'] === 'disputed'): ?>
+    <div class="alert alert-warning" style="margin-bottom: 16px;">
+        <strong>Menunggu Otorisasi Selisih Three-Way Matching:</strong> Faktur ini memiliki selisih kuantitas/harga sehingga posting AP Voucher &amp; Jurnal Akuntansi (masih berstatus <em>Draf</em>) serta pembayaran utang diblokir sampai diotorisasi oleh <strong>Manager</strong> atau <strong>Admin</strong>.
+    </div>
+<?php endif; ?>
 
 <div class="detail-grid">
     <div class="detail-item">
@@ -479,6 +541,33 @@ include __DIR__ . '/../../includes/header.php';
                 </tr>
             </tfoot>
         </table>
+    </div>
+</div>
+
+<!-- Modal Otorisasi Selisih Three-Way Matching -->
+<div id="authorize-discrepancy-modal" class="modal-overlay">
+    <div class="modal-dialog">
+        <div class="modal-header">
+            <h3 class="modal-title">Otorisasi Selisih Three-Way Matching: <?= e($inv['invoice_number']) ?></h3>
+            <button type="button" class="modal-close" onclick="closeModal('authorize-discrepancy-modal')">&times;</button>
+        </div>
+        <form action="index.php?page=expenditure_procurement/invoice_detail&id=<?= $invId ?>" method="POST">
+            <?= csrfField() ?>
+            <input type="hidden" name="action" value="authorize_discrepancy">
+            <div class="modal-body">
+                <p style="font-size: 13.5px; margin-bottom: 12px;">
+                    Dengan mengotorisasi selisih ini, status faktur akan berubah menjadi <strong>Terverifikasi</strong>, AP Voucher akan diverifikasi, dan Jurnal Akuntansi akan resmi <strong>Diposting</strong> ke Buku Besar.
+                </p>
+                <div class="form-group">
+                    <label class="form-label required">Alasan / Catatan Otorisasi Selisih</label>
+                    <textarea name="discrepancy_reason" class="form-control" rows="3" required placeholder="Contoh: Selisih harga disetujui sesuai addendum PO atau pengiriman parsial disepakati..."></textarea>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="closeModal('authorize-discrepancy-modal')">Batal</button>
+                <button type="submit" class="btn btn-primary">✓ Setujui Otorisasi &amp; Posting Jurnal</button>
+            </div>
+        </form>
     </div>
 </div>
 
