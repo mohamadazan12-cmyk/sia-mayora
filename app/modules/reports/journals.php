@@ -12,34 +12,390 @@ $db = getDbConnection();
 $user = currentUser();
 
 $activeTab = $_GET['tab'] ?? 'journal';
+$detailId  = (int)($_GET['detail_id'] ?? 0);
+$editId    = (int)($_GET['edit_id'] ?? 0);
 
-// Handle Reversal Action (Finance & Admin only)
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'reverse') {
-    requireRole(['Administrator', 'admin', 'Finance/Treasury', 'finance', 'Supervisor/Manajer', 'Supervisor / Manajer', 'manajer', 'manager', 'akuntansi']);
+$isFinanceJournalRole = hasRole(['Finance/Treasury', 'finance', 'akuntansi', 'Administrator', 'admin']);
+$isManagerJournalRole = hasRole(['Supervisor/Manajer', 'Supervisor / Manajer', 'manajer', 'manager', 'Administrator', 'admin']);
+
+if (!function_exists('getManualJournalWorkflowState')) {
+    function getManualJournalWorkflowState(PDO $db, int $journalId): array {
+        $stmt = $db->prepare("
+            SELECT a.*, u.full_name AS actor_name
+            FROM approvals a
+            LEFT JOIN users u ON a.approved_by = u.id
+            WHERE a.entity_type = 'manual_journal' AND a.entity_id = :id
+            ORDER BY a.id ASC
+        ");
+        $stmt->execute([':id' => $journalId]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $wf = [
+            'state' => 'draft',
+            'submitted_by' => null,
+            'submitted_by_name' => null,
+            'submitted_at' => null,
+            'decided_by' => null,
+            'decided_by_name' => null,
+            'decided_at' => null,
+            'reason' => null,
+        ];
+        foreach ($rows as $r) {
+            if ($r['decision'] === 'pending') {
+                $wf['state'] = 'pending';
+                $wf['submitted_by'] = $r['approved_by'] ? (int)$r['approved_by'] : null;
+                $wf['submitted_by_name'] = $r['actor_name'] ?: null;
+                $wf['submitted_at'] = $r['created_at'];
+                $wf['decided_by'] = null;
+                $wf['decided_by_name'] = null;
+                $wf['decided_at'] = null;
+                $wf['reason'] = $r['reason'];
+            } elseif ($r['decision'] === 'approved') {
+                $wf['state'] = 'approved';
+                $wf['decided_by'] = $r['approved_by'] ? (int)$r['approved_by'] : null;
+                $wf['decided_by_name'] = $r['actor_name'] ?: null;
+                $wf['decided_at'] = $r['decided_at'] ?: $r['created_at'];
+                $wf['reason'] = $r['reason'];
+            } elseif ($r['decision'] === 'rejected') {
+                $wf['state'] = 'rejected';
+                $wf['decided_by'] = $r['approved_by'] ? (int)$r['approved_by'] : null;
+                $wf['decided_by_name'] = $r['actor_name'] ?: null;
+                $wf['decided_at'] = $r['decided_at'] ?: $r['created_at'];
+                $wf['reason'] = $r['reason'];
+            }
+        }
+        return $wf;
+    }
+}
+
+// ==============================================================
+// POST HANDLERS: MANUAL JOURNAL WORKFLOW & REVERSAL
+// ==============================================================
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     requireCsrf();
+    $postAction = $_POST['action'];
 
-    $journalId = (int)($_POST['journal_id'] ?? 0);
-    $reason = trim($_POST['reason'] ?? 'Pembalikan transaksi pembatalan/koreksi');
+    // 1. Create Manual Journal Draft (Finance / Admin only)
+    if ($postAction === 'create_manual_draft') {
+        if (!$isFinanceJournalRole) {
+            setFlash('error', 'Akses ditolak: Hanya Finance/Akuntansi yang berwenang membuat jurnal manual.');
+            header('Location: index.php?page=reports/journals&tab=journal');
+            exit;
+        }
+        $subToken = trim((string)($_POST['submission_token'] ?? ''));
+        if ($subToken !== '') {
+            if (!isset($_SESSION['used_manual_jnl_tokens'])) $_SESSION['used_manual_jnl_tokens'] = [];
+            if (in_array($subToken, $_SESSION['used_manual_jnl_tokens'], true)) {
+                setFlash('warning', 'Pengiriman ganda terdeteksi dan dicegah.');
+                header('Location: index.php?page=reports/journals&tab=journal');
+                exit;
+            }
+        }
 
-    if ($journalId <= 0) {
-        setFlash('error', 'ID Jurnal tidak valid.');
-        header('Location: index.php?page=reports/journals&tab=' . $activeTab);
-        exit;
+        $entryDate   = trim((string)($_POST['entry_date'] ?? ''));
+        $refNumber   = trim((string)($_POST['ref_number'] ?? ''));
+        $description = trim((string)($_POST['description'] ?? ''));
+        $submitNow   = ($_POST['submit_mode'] ?? 'draft') === 'submit';
+
+        $accIds    = $_POST['account_id'] ?? [];
+        $lineDescs = $_POST['line_description'] ?? [];
+        $debits    = $_POST['debit'] ?? [];
+        $credits   = $_POST['credit'] ?? [];
+
+        $rawLines = [];
+        $maxLen = max(count($accIds), count($debits), count($credits));
+        for ($i = 0; $i < $maxLen; $i++) {
+            $aid = (int)($accIds[$i] ?? 0);
+            $dr  = trim((string)($debits[$i] ?? '0'));
+            $cr  = trim((string)($credits[$i] ?? '0'));
+            $ld  = trim((string)($lineDescs[$i] ?? ''));
+            if ($aid === 0 && (float)$dr == 0 && (float)$cr == 0 && $ld === '') {
+                continue;
+            }
+            $rawLines[] = [
+                'account_id'  => $aid,
+                'description' => $ld,
+                'debit'       => $dr === '' ? 0 : $dr,
+                'credit'      => $cr === '' ? 0 : $cr,
+            ];
+        }
+
+        try {
+            if ($description === '') {
+                throw new InvalidArgumentException('Keterangan / memo jurnal wajib diisi.');
+            }
+            $db->beginTransaction();
+            $validDate = JournalService::validateEntryDateAndPeriod($entryDate, $db);
+            $validated = JournalService::validateManualLines($rawLines, $db);
+
+            // Prevent accidental duplicate manual journal within 15 seconds
+            $stmtDup = $db->prepare("
+                SELECT id FROM journal_entries
+                WHERE ref_type = 'manual_journal' AND entry_date = :ed AND description = :ds
+                  AND ABS(total_debit - :td) <= 0.01 AND created_by = :cb
+                  AND created_at >= DATE_SUB(NOW(), INTERVAL 15 SECOND)
+                LIMIT 1
+            ");
+            $stmtDup->execute([
+                ':ed' => $validDate,
+                ':ds' => $description,
+                ':td' => $validated['total_debit'],
+                ':cb' => $user['id'],
+            ]);
+            if ($stmtDup->fetchColumn()) {
+                throw new Exception('Duplikasi jurnal terdeteksi: jurnal identik baru saja disimpan.');
+            }
+
+            $newId = (int)JournalService::createEntry(
+                $validDate,
+                'manual_journal',
+                null,
+                $refNumber !== '' ? $refNumber : null,
+                $description,
+                $validated['lines'],
+                $user['id'],
+                false, // Always Draft first!
+                $db
+            );
+
+            $stmtNum = $db->prepare("SELECT entry_number FROM journal_entries WHERE id = :id");
+            $stmtNum->execute([':id' => $newId]);
+            $entryNum = (string)$stmtNum->fetchColumn();
+
+            if ($submitNow) {
+                $appId = ApprovalService::submit('manual_journal', $newId, $entryNum, 'Pengajuan persetujuan jurnal manual oleh Finance', $db);
+                $db->prepare("UPDATE approvals SET approved_by = :uid WHERE id = :aid")->execute([':uid' => $user['id'], ':aid' => $appId]);
+                logAudit($user['id'], 'submit_manual_journal', 'journal_entries', $newId, null, ['entry_number' => $entryNum]);
+                if (class_exists('NotificationService')) {
+                    NotificationService::create('manajer', 'Pengajuan Jurnal Manual: ' . $entryNum, "Finance mengajukan jurnal manual {$entryNum} sebesar Rp " . number_format($validated['total_debit'], 0, ',', '.'), 'info', 'accounting', 'index.php?page=reports/journals&detail_id=' . $newId, 'manual_journal', $newId);
+                }
+            }
+
+            if ($subToken !== '') {
+                $_SESSION['used_manual_jnl_tokens'][] = $subToken;
+                if (count($_SESSION['used_manual_jnl_tokens']) > 30) array_shift($_SESSION['used_manual_jnl_tokens']);
+            }
+
+            $db->commit();
+            setFlash('success', $submitNow
+                ? "Jurnal manual {$entryNum} berhasil disimpan & diajukan ke Manager untuk persetujuan."
+                : "Draft jurnal manual {$entryNum} berhasil disimpan (belum memengaruhi Buku Besar).");
+            header('Location: index.php?page=reports/journals&detail_id=' . $newId);
+            exit;
+        } catch (Exception $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            setFlash('error', 'Gagal menyimpan jurnal manual: ' . $e->getMessage());
+            header('Location: index.php?page=reports/journals&tab=journal');
+            exit;
+        }
     }
 
-    try {
-        $reversalId = JournalService::reverseEntry($journalId, $reason, $user['id'], $db);
-        logAudit($user['id'], 'reverse', 'journal_entries', $journalId, null, [
-            'reversal_id' => $reversalId,
-            'reason'      => $reason,
-        ]);
-        setFlash('success', 'Voucher jurnal berhasil dibalik (reversal entry berhasil dicatat).');
-        header('Location: index.php?page=reports/journals&tab=' . $activeTab);
-        exit;
-    } catch (Exception $e) {
-        setFlash('error', 'Gagal membalik jurnal: ' . $e->getMessage());
-        header('Location: index.php?page=reports/journals&tab=' . $activeTab);
-        exit;
+    // 2. Update Draft Manual Journal (Finance / Admin only, strictly draft & not pending)
+    if ($postAction === 'update_manual_draft') {
+        if (!$isFinanceJournalRole) {
+            setFlash('error', 'Akses ditolak: Hanya Finance/Akuntansi yang dapat mengedit draft jurnal.');
+            header('Location: index.php?page=reports/journals&tab=journal');
+            exit;
+        }
+        $journalId   = (int)($_POST['journal_id'] ?? 0);
+        $entryDate   = trim((string)($_POST['entry_date'] ?? ''));
+        $refNumber   = trim((string)($_POST['ref_number'] ?? ''));
+        $description = trim((string)($_POST['description'] ?? ''));
+        $accIds      = $_POST['account_id'] ?? [];
+        $lineDescs   = $_POST['line_description'] ?? [];
+        $debits      = $_POST['debit'] ?? [];
+        $credits     = $_POST['credit'] ?? [];
+
+        $rawLines = [];
+        $maxLen = max(count($accIds), count($debits), count($credits));
+        for ($i = 0; $i < $maxLen; $i++) {
+            $aid = (int)($accIds[$i] ?? 0);
+            $dr  = trim((string)($debits[$i] ?? '0'));
+            $cr  = trim((string)($credits[$i] ?? '0'));
+            $ld  = trim((string)($lineDescs[$i] ?? ''));
+            if ($aid === 0 && (float)$dr == 0 && (float)$cr == 0 && $ld === '') continue;
+            $rawLines[] = ['account_id' => $aid, 'description' => $ld, 'debit' => $dr === '' ? 0 : $dr, 'credit' => $cr === '' ? 0 : $cr];
+        }
+
+        try {
+            if ($description === '') throw new InvalidArgumentException('Keterangan jurnal wajib diisi.');
+            $db->beginTransaction();
+            $wf = getManualJournalWorkflowState($db, $journalId);
+            if ($wf['state'] === 'pending') {
+                throw new Exception('Jurnal sedang menunggu approval Manager dan tidak dapat diedit.');
+            }
+            JournalService::updateDraftEntry($journalId, $entryDate, $refNumber !== '' ? $refNumber : null, $description, $rawLines, $user['id'], $db);
+            $db->commit();
+            setFlash('success', 'Draft jurnal manual berhasil diperbarui.');
+            header('Location: index.php?page=reports/journals&detail_id=' . $journalId);
+            exit;
+        } catch (Exception $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            setFlash('error', 'Gagal memperbarui draft jurnal: ' . $e->getMessage());
+            header('Location: index.php?page=reports/journals&detail_id=' . $journalId);
+            exit;
+        }
+    }
+
+    // 3. Submit Draft Manual Journal for Manager Approval (Finance / Admin only)
+    if ($postAction === 'submit_manual_journal') {
+        if (!$isFinanceJournalRole) {
+            setFlash('error', 'Akses ditolak: Hanya Finance/Akuntansi yang berwenang mengajukan jurnal.');
+            header('Location: index.php?page=reports/journals&tab=journal');
+            exit;
+        }
+        $journalId = (int)($_POST['journal_id'] ?? 0);
+        try {
+            $db->beginTransaction();
+            $stmt = $db->prepare("SELECT * FROM journal_entries WHERE id = :id FOR UPDATE");
+            $stmt->execute([':id' => $journalId]);
+            $entry = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$entry || $entry['status'] !== 'draft') {
+                throw new Exception('Hanya jurnal berstatus DRAFT yang dapat diajukan.');
+            }
+            $wf = getManualJournalWorkflowState($db, $journalId);
+            if ($wf['state'] === 'pending') {
+                throw new Exception('Jurnal ini sudah berstatus Menunggu Approval Manager.');
+            }
+            JournalService::validateEntryDateAndPeriod($entry['entry_date'], $db);
+            $stmtL = $db->prepare("SELECT account_id, description, debit, credit FROM journal_entry_lines WHERE journal_entry_id = :id");
+            $stmtL->execute([':id' => $journalId]);
+            JournalService::validateManualLines($stmtL->fetchAll(PDO::FETCH_ASSOC), $db);
+
+            $appId = ApprovalService::submit('manual_journal', $journalId, $entry['entry_number'], 'Pengajuan approval jurnal manual oleh Finance', $db);
+            $db->prepare("UPDATE approvals SET approved_by = :uid WHERE id = :aid")->execute([':uid' => $user['id'], ':aid' => $appId]);
+            logAudit($user['id'], 'submit_manual_journal', 'journal_entries', $journalId, null, ['entry_number' => $entry['entry_number']]);
+            if (class_exists('NotificationService')) {
+                NotificationService::create('manajer', 'Pengajuan Jurnal Manual: ' . $entry['entry_number'], "Finance mengajukan jurnal manual {$entry['entry_number']} sebesar Rp " . number_format((float)$entry['total_debit'], 0, ',', '.'), 'info', 'accounting', 'index.php?page=reports/journals&detail_id=' . $journalId, 'manual_journal', $journalId);
+            }
+            $db->commit();
+            setFlash('success', "Jurnal {$entry['entry_number']} berhasil diajukan ke Manager.");
+            header('Location: index.php?page=reports/journals&detail_id=' . $journalId);
+            exit;
+        } catch (Exception $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            setFlash('error', $e->getMessage());
+            header('Location: index.php?page=reports/journals&detail_id=' . $journalId);
+            exit;
+        }
+    }
+
+    // 4. Approve & Post Manual Journal (Manager / Admin only, No Self-Approval)
+    if ($postAction === 'approve_manual_journal') {
+        if (!$isManagerJournalRole) {
+            setFlash('error', 'Akses ditolak: Hanya Manager/Supervisor yang berwenang menyetujui jurnal.');
+            header('Location: index.php?page=reports/journals&tab=journal');
+            exit;
+        }
+        $journalId = (int)($_POST['journal_id'] ?? 0);
+        $notes     = trim((string)($_POST['approval_notes'] ?? 'Disetujui Manager & diposting ke Buku Besar.'));
+        try {
+            $db->beginTransaction();
+            $stmt = $db->prepare("SELECT * FROM journal_entries WHERE id = :id FOR UPDATE");
+            $stmt->execute([':id' => $journalId]);
+            $entry = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$entry) throw new Exception('Jurnal tidak ditemukan.');
+            if ($entry['status'] !== 'draft') throw new Exception('Jurnal sudah diproses sebelumnya.');
+
+            $wf = getManualJournalWorkflowState($db, $journalId);
+            if ($wf['state'] !== 'pending') {
+                throw new Exception('Jurnal harus diajukan terlebih dahulu oleh Finance sebelum disetujui.');
+            }
+            $submitterId = $wf['submitted_by'] ?: (int)$entry['created_by'];
+            if ($submitterId === (int)$user['id']) {
+                throw new Exception('Pemisahan tugas (SoD): Pengaju/pembuat jurnal tidak diperbolehkan menyetujui jurnal miliknya sendiri.');
+            }
+
+            ApprovalService::approve('manual_journal', $journalId, $entry['entry_number'], $user['id'], $notes, $db);
+            JournalService::postDraftEntry($journalId, $user['id'], $db);
+            logAudit($user['id'], 'approve_manual_journal', 'journal_entries', $journalId, null, ['entry_number' => $entry['entry_number'], 'notes' => $notes]);
+            $db->commit();
+            setFlash('success', "Jurnal {$entry['entry_number']} disetujui Manager dan berhasil diposting ke Buku Besar.");
+            header('Location: index.php?page=reports/journals&detail_id=' . $journalId);
+            exit;
+        } catch (Exception $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            setFlash('error', $e->getMessage());
+            header('Location: index.php?page=reports/journals&detail_id=' . $journalId);
+            exit;
+        }
+    }
+
+    // 5. Reject Manual Journal (Manager / Admin only)
+    if ($postAction === 'reject_manual_journal') {
+        if (!$isManagerJournalRole) {
+            setFlash('error', 'Akses ditolak: Hanya Manager/Supervisor yang berwenang menolak jurnal.');
+            header('Location: index.php?page=reports/journals&tab=journal');
+            exit;
+        }
+        $journalId = (int)($_POST['journal_id'] ?? 0);
+        $reason    = trim((string)($_POST['rejection_reason'] ?? ''));
+        try {
+            if ($reason === '') throw new InvalidArgumentException('Alasan penolakan wajib diisi.');
+            $db->beginTransaction();
+            $stmt = $db->prepare("SELECT * FROM journal_entries WHERE id = :id FOR UPDATE");
+            $stmt->execute([':id' => $journalId]);
+            $entry = $stmt->fetch(PDO::FETCH_ASSOC);
+            if (!$entry || $entry['status'] !== 'draft') throw new Exception('Jurnal tidak valid untuk ditolak.');
+
+            $wf = getManualJournalWorkflowState($db, $journalId);
+            if ($wf['state'] !== 'pending') {
+                throw new Exception('Hanya jurnal berstatus Menunggu Approval yang dapat ditolak.');
+            }
+            $submitterId = $wf['submitted_by'] ?: (int)$entry['created_by'];
+            if ($submitterId === (int)$user['id']) {
+                throw new Exception('Pemisahan tugas (SoD): Pengaju jurnal tidak dapat menolak pengajuan miliknya sendiri.');
+            }
+
+            ApprovalService::reject('manual_journal', $journalId, $entry['entry_number'], $user['id'], $reason, $db);
+            logAudit($user['id'], 'reject_manual_journal', 'journal_entries', $journalId, null, ['entry_number' => $entry['entry_number'], 'reason' => $reason]);
+            if (class_exists('NotificationService')) {
+                NotificationService::create('finance', 'Jurnal Manual Ditolak: ' . $entry['entry_number'], "Manager menolak jurnal {$entry['entry_number']}: {$reason}", 'warning', 'accounting', 'index.php?page=reports/journals&detail_id=' . $journalId, 'manual_journal', $journalId);
+            }
+            $db->commit();
+            setFlash('warning', "Jurnal {$entry['entry_number']} ditolak Manager dan dikembalikan ke Finance untuk revisi.");
+            header('Location: index.php?page=reports/journals&detail_id=' . $journalId);
+            exit;
+        } catch (Exception $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            setFlash('error', $e->getMessage());
+            header('Location: index.php?page=reports/journals&detail_id=' . $journalId);
+            exit;
+        }
+    }
+
+    // 6. Reversal Action (Finance & Manager & Admin only, posted only)
+    if ($postAction === 'reverse') {
+        requireRole(['Administrator', 'admin', 'Finance/Treasury', 'finance', 'Supervisor/Manajer', 'Supervisor / Manajer', 'manajer', 'manager', 'akuntansi']);
+        $journalId = (int)($_POST['journal_id'] ?? 0);
+        $reason = trim($_POST['reason'] ?? 'Pembalikan transaksi pembatalan/koreksi');
+
+        if ($journalId <= 0) {
+            setFlash('error', 'ID Jurnal tidak valid.');
+            header('Location: index.php?page=reports/journals&tab=' . $activeTab);
+            exit;
+        }
+
+        try {
+            $stmtChk = $db->prepare("SELECT status FROM journal_entries WHERE id = :id");
+            $stmtChk->execute([':id' => $journalId]);
+            $st = $stmtChk->fetchColumn();
+            if ($st !== 'posted') {
+                throw new Exception('Hanya jurnal berstatus POSTED yang dapat dibalik (reversal).');
+            }
+            $reversalId = JournalService::reverseEntry($journalId, $reason, $user['id'], $db);
+            logAudit($user['id'], 'reverse', 'journal_entries', $journalId, null, [
+                'reversal_id' => $reversalId,
+                'reason'      => $reason,
+            ]);
+            setFlash('success', 'Voucher jurnal berhasil dibalik (reversal entry berhasil dicatat).');
+            header('Location: index.php?page=reports/journals&detail_id=' . $journalId);
+            exit;
+        } catch (Exception $e) {
+            setFlash('error', 'Gagal membalik jurnal: ' . $e->getMessage());
+            header('Location: index.php?page=reports/journals&tab=' . $activeTab);
+            exit;
+        }
     }
 }
 
@@ -262,6 +618,91 @@ if ($selectedAccId > 0) {
     }
 }
 
+// ==============================================================
+// 3. DATA UNTUK TAB 3: NERACA SALDO (TRIAL BALANCE - POSTED ONLY)
+// ==============================================================
+$trialBalanceRows = [];
+$tbTotalMutasiDr = 0.0;
+$tbTotalMutasiCr = 0.0;
+$tbTotalSaldoDr  = 0.0;
+$tbTotalSaldoCr  = 0.0;
+
+if ($activeTab === 'trial_balance') {
+    $stmtTb = $db->prepare("
+        SELECT a.id, a.code, a.name, a.type,
+               COALESCE(SUM(CASE WHEN je.status = 'posted' AND je.entry_date >= :sdate AND je.entry_date <= :edate THEN jel.debit ELSE 0 END), 0) AS sum_dr,
+               COALESCE(SUM(CASE WHEN je.status = 'posted' AND je.entry_date >= :sdate2 AND je.entry_date <= :edate2 THEN jel.credit ELSE 0 END), 0) AS sum_cr
+        FROM accounts a
+        LEFT JOIN journal_entry_lines jel ON a.id = jel.account_id
+        LEFT JOIN journal_entries je ON jel.journal_entry_id = je.id
+        WHERE a.is_active = 1
+        GROUP BY a.id, a.code, a.name, a.type
+        HAVING sum_dr > 0 OR sum_cr > 0
+        ORDER BY a.code ASC
+    ");
+    $stmtTb->execute([
+        ':sdate'  => $startDate,
+        ':edate'  => $endDate,
+        ':sdate2' => $startDate,
+        ':edate2' => $endDate,
+    ]);
+    foreach ($stmtTb->fetchAll(PDO::FETCH_ASSOC) as $tb) {
+        $dr = (float)$tb['sum_dr'];
+        $cr = (float)$tb['sum_cr'];
+        $net = $dr - $cr;
+        $saldoDr = $net > 0 ? $net : 0.0;
+        $saldoCr = $net < 0 ? abs($net) : 0.0;
+        $tb['sum_dr'] = $dr;
+        $tb['sum_cr'] = $cr;
+        $tb['saldo_dr'] = $saldoDr;
+        $tb['saldo_cr'] = $saldoCr;
+        $tbTotalMutasiDr += $dr;
+        $tbTotalMutasiCr += $cr;
+        $tbTotalSaldoDr  += $saldoDr;
+        $tbTotalSaldoCr  += $saldoCr;
+        $trialBalanceRows[] = $tb;
+    }
+}
+
+// ==============================================================
+// 4. WORKFLOW MAP & DETAIL / EDIT DRAFT MANUAL JURNAL
+// ==============================================================
+$manualWfMap = [];
+foreach ($journals as $jv) {
+    $manualWfMap[$jv['id']] = getManualJournalWorkflowState($db, (int)$jv['id']);
+}
+
+$nextEntryNumberPreview = JournalService::previewNextEntryNumber(date('Y-m-d'), $db);
+$manualSubmissionToken  = bin2hex(random_bytes(12));
+
+$focusId = $detailId > 0 ? $detailId : $editId;
+$focusJournal = null;
+$focusLines = [];
+$focusWf = null;
+if ($focusId > 0) {
+    $stmtFj = $db->prepare("
+        SELECT je.*, u.full_name AS creator_name, p_u.full_name AS poster_name
+        FROM journal_entries je
+        LEFT JOIN users u ON je.created_by = u.id
+        LEFT JOIN users p_u ON je.posted_by = p_u.id
+        WHERE je.id = :id
+    ");
+    $stmtFj->execute([':id' => $focusId]);
+    $focusJournal = $stmtFj->fetch(PDO::FETCH_ASSOC);
+    if ($focusJournal) {
+        $stmtFl = $db->prepare("
+            SELECT jel.*, a.code AS account_code, a.name AS account_name
+            FROM journal_entry_lines jel
+            JOIN accounts a ON jel.account_id = a.id
+            WHERE jel.journal_entry_id = :id
+            ORDER BY jel.id ASC
+        ");
+        $stmtFl->execute([':id' => $focusId]);
+        $focusLines = $stmtFl->fetchAll(PDO::FETCH_ASSOC);
+        $focusWf = getManualJournalWorkflowState($db, $focusId);
+    }
+}
+
 include __DIR__ . '/../../includes/header.php';
 ?>
 
@@ -304,34 +745,253 @@ include __DIR__ . '/../../includes/header.php';
     padding: 14px 18px;
     box-shadow: 0 1px 3px rgba(0,0,0,0.04);
 }
+@media print {
+    .sidebar, header.top, .page-actions, .tab-nav-container, .no-print { display: none !important; }
+    .main { margin-left: 0 !important; padding: 0 !important; }
+}
 </style>
 
-<!-- Header & Breadcrumbs -->
+<!-- Header & Actions -->
 <div class="page-header" style="margin-bottom: 18px;">
     <div>
-        <div style="font-size: 12px; font-weight: 600; color: #64748b; margin-bottom: 4px;">
-            <span>Laporan &amp; Audit</span> &nbsp;/&nbsp; 
-            <span style="color: #EE2726;">Buku Besar &amp; Riwayat Jurnal</span>
-        </div>
         <h1 class="page-title" style="font-size: 22px; font-weight: 800; color: #0f172a; margin: 0;">
             Buku Besar &amp; Riwayat Jurnal
         </h1>
         <div class="page-subtitle" style="font-size: 13px; color: #64748b; margin-top: 4px;">
-            Pencatatan akuntansi double-entry otomatis untuk siklus manufaktur, mutasi bahan baku, WIP, dan verifikasi keseimbangan debit-kredit
+            Pencatatan akuntansi double-entry otomatis &amp; jurnal manual internal, Buku Besar, dan Neraca Saldo
         </div>
     </div>
-    <div class="page-actions" style="display: flex; gap: 8px;">
+    <div class="page-actions no-print" style="display: flex; gap: 8px; flex-wrap: wrap;">
+        <?php if ($isFinanceJournalRole): ?>
+            <button type="button" class="btn btn-primary" onclick="openManualJournalModal();" style="background: #EE2726; border-color: #EE2726; font-size: 13px; font-weight: 700;">
+                + Tambah Jurnal
+            </button>
+        <?php endif; ?>
         <a href="index.php?page=production/hpp_summary" class="btn btn-secondary" style="font-size: 13px; font-weight: 600;">
             &laquo; Dashboard HPP
         </a>
         <a href="index.php?page=reports/journals&export=csv<?= $startDate ? '&start_date='.$startDate : '' ?><?= $endDate ? '&end_date='.$endDate : '' ?><?= $refTypeFilter ? '&ref_type='.$refTypeFilter : '' ?><?= $statusFilter ? '&status='.$statusFilter : '' ?><?= $search ? '&q='.urlencode($search) : '' ?>" class="btn btn-secondary" style="font-size: 13px; font-weight: 600;">
-            📥 Ekspor Jurnal (CSV)
+            Ekspor Jurnal (CSV)
         </a>
     </div>
 </div>
 
+<?php if ($focusJournal): ?>
+    <?php
+    $fjStatus = $focusJournal['status'];
+    $fjWfState = $focusWf['state'] ?? 'draft';
+    $fjIsManual = ($focusJournal['ref_type'] === 'manual_journal');
+    $fjSubmitterId = ($focusWf['submitted_by'] ?? null) ?: (int)$focusJournal['created_by'];
+    $fjIsSelfSubmitter = ($fjSubmitterId === (int)$user['id']);
+    $fjCanEditDraft = $isFinanceJournalRole && $fjStatus === 'draft' && $fjWfState !== 'pending';
+    ?>
+    <div class="card mb-4" style="border-radius: 10px; overflow: hidden; box-shadow: 0 2px 6px rgba(0,0,0,0.06);">
+        <div class="card-header" style="background: #f8fafc; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+            <div>
+                <span style="font-family: monospace; font-weight: 800; font-size: 16px; color: #0284c7;"><?= e($focusJournal['entry_number']) ?></span>
+                <span style="margin-left: 10px; font-size: 13px; color: #475569;">Tanggal: <strong><?= formatDate($focusJournal['entry_date']) ?></strong></span>
+                <span style="margin-left: 8px;" class="badge badge-secondary"><?= e(strtoupper(str_replace('_', ' ', $focusJournal['ref_type'] ?: 'manual'))) ?></span>
+                <?php if ($fjStatus === 'draft' && $fjWfState === 'pending'): ?>
+                    <span class="badge" style="background:#dbeafe; color:#1d4ed8; font-weight:700; margin-left:6px;">Menunggu Approval Manager</span>
+                <?php elseif ($fjStatus === 'draft' && $fjWfState === 'rejected'): ?>
+                    <span class="badge" style="background:#fee2e2; color:#b91c1c; font-weight:700; margin-left:6px;">Ditolak Manager (Revisi)</span>
+                <?php else: ?>
+                    <span style="margin-left:6px;"><?= getStatusBadge($fjStatus) ?></span>
+                <?php endif; ?>
+            </div>
+            <div class="no-print" style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <a href="index.php?page=reports/journals&tab=journal" class="btn btn-secondary btn-sm">&laquo; Daftar Jurnal</a>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="window.print();">Cetak Voucher (PDF)</button>
+                <?php if ($fjCanEditDraft && $editId <= 0): ?>
+                    <a href="index.php?page=reports/journals&edit_id=<?= $focusJournal['id'] ?>" class="btn btn-secondary btn-sm">Edit Draft</a>
+                    <form action="index.php?page=reports/journals" method="POST" style="display:inline;">
+                        <?= csrfField() ?>
+                        <input type="hidden" name="action" value="submit_manual_journal">
+                        <input type="hidden" name="journal_id" value="<?= $focusJournal['id'] ?>">
+                        <button type="submit" class="btn btn-primary btn-sm" style="background:#EE2726; border-color:#EE2726;">Ajukan ke Manager</button>
+                    </form>
+                <?php endif; ?>
+                <?php if ($isManagerJournalRole && $fjStatus === 'draft' && $fjWfState === 'pending' && !$fjIsSelfSubmitter): ?>
+                    <form action="index.php?page=reports/journals" method="POST" style="display:inline;">
+                        <?= csrfField() ?>
+                        <input type="hidden" name="action" value="approve_manual_journal">
+                        <input type="hidden" name="journal_id" value="<?= $focusJournal['id'] ?>">
+                        <button type="submit" class="btn btn-primary btn-sm" style="background:#15803d; border-color:#15803d;">✓ Setujui &amp; Posting</button>
+                    </form>
+                    <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('modalRejectManualJnl').style.display='flex';">✗ Tolak</button>
+                <?php endif; ?>
+                <?php if ($fjStatus === 'posted' && ($isFinanceJournalRole || $isManagerJournalRole)): ?>
+                    <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('modalReverseFocusJnl').style.display='flex';">↺ Void / Reversal</button>
+                <?php endif; ?>
+            </div>
+        </div>
+
+        <div style="padding: 16px 20px; border-bottom: 1px solid #e2e8f0; background: #fff; font-size: 13px;">
+            <div><strong>Referensi:</strong> <?= e($focusJournal['ref_number'] ?: '-') ?> &nbsp;|&nbsp; <strong>Keterangan:</strong> <?= e($focusJournal['description']) ?></div>
+            <div style="margin-top: 6px; color: #64748b; font-size: 12px;">
+                Dibuat oleh: <strong><?= e($focusJournal['creator_name'] ?: 'Sistem') ?></strong> (<?= formatDateTime($focusJournal['created_at']) ?>)
+                <?php if (!empty($focusWf['submitted_by_name'])): ?>
+                    &bull; Diajukan: <strong><?= e($focusWf['submitted_by_name']) ?></strong> (<?= formatDateTime($focusWf['submitted_at']) ?>)
+                <?php endif; ?>
+                <?php if (!empty($focusWf['decided_by_name'])): ?>
+                    &bull; <?= $fjWfState === 'rejected' ? 'Ditolak' : 'Disetujui' ?>: <strong><?= e($focusWf['decided_by_name']) ?></strong> (<?= formatDateTime($focusWf['decided_at']) ?>)
+                <?php endif; ?>
+                <?php if (!empty($focusJournal['poster_name'])): ?>
+                    &bull; Diposting: <strong><?= e($focusJournal['poster_name']) ?></strong> (<?= formatDateTime($focusJournal['posted_at']) ?>)
+                <?php endif; ?>
+            </div>
+            <?php if ($fjWfState === 'rejected' && !empty($focusWf['reason'])): ?>
+                <div style="margin-top: 8px; padding: 8px 12px; background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; border-radius: 6px;">
+                    <strong>Alasan Penolakan Manager:</strong> <?= e($focusWf['reason']) ?>
+                </div>
+            <?php endif; ?>
+        </div>
+
+        <?php if ($editId > 0 && $fjCanEditDraft): ?>
+            <!-- Form Edit Draft -->
+            <form action="index.php?page=reports/journals" method="POST" style="padding: 20px;" id="formEditDraftJournal">
+                <?= csrfField() ?>
+                <input type="hidden" name="action" value="update_manual_draft">
+                <input type="hidden" name="journal_id" value="<?= $focusJournal['id'] ?>">
+                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px;">
+                    <div>
+                        <label class="form-label required">Tanggal Jurnal</label>
+                        <input type="date" name="entry_date" class="form-control" value="<?= e($focusJournal['entry_date']) ?>" required>
+                    </div>
+                    <div>
+                        <label class="form-label">No. Referensi</label>
+                        <input type="text" name="ref_number" class="form-control" value="<?= e($focusJournal['ref_number'] ?? '') ?>" placeholder="Opsional">
+                    </div>
+                    <div>
+                        <label class="form-label required">Keterangan / Memo</label>
+                        <input type="text" name="description" class="form-control" value="<?= e($focusJournal['description']) ?>" required>
+                    </div>
+                </div>
+                <table class="table" style="font-size: 13px;" id="editDraftLinesTable">
+                    <thead>
+                        <tr style="background:#f8fafc;">
+                            <th>Akun COA</th>
+                            <th>Keterangan Baris</th>
+                            <th style="width:150px;">Debit (Rp)</th>
+                            <th style="width:150px;">Kredit (Rp)</th>
+                            <th style="width:60px;">Aksi</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php foreach ($focusLines as $fl): ?>
+                            <tr class="jnl-row">
+                                <td>
+                                    <select name="account_id[]" class="form-control" required>
+                                        <option value="">-- Pilih Akun COA --</option>
+                                        <?php foreach ($allAccounts as $acc): ?>
+                                            <option value="<?= $acc['id'] ?>" <?= (int)$fl['account_id'] === (int)$acc['id'] ? 'selected' : '' ?>>
+                                                [<?= e($acc['code']) ?>] <?= e($acc['name']) ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </td>
+                                <td><input type="text" name="line_description[]" class="form-control" value="<?= e($fl['description'] ?? '') ?>"></td>
+                                <td><input type="number" step="0.01" min="0" name="debit[]" class="form-control text-right jnl-dr" value="<?= (float)$fl['debit'] ?>" oninput="recalcTableTotals('editDraftLinesTable','editDrTot','editCrTot','editDiff')"></td>
+                                <td><input type="number" step="0.01" min="0" name="credit[]" class="form-control text-right jnl-cr" value="<?= (float)$fl['credit'] ?>" oninput="recalcTableTotals('editDraftLinesTable','editDrTot','editCrTot','editDiff')"></td>
+                                <td><button type="button" class="btn btn-danger btn-sm" onclick="removeJnlRow(this,'editDraftLinesTable','editDrTot','editCrTot','editDiff')">&times;</button></td>
+                            </tr>
+                        <?php endforeach; ?>
+                    </tbody>
+                </table>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px;">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="addJnlRow('editDraftLinesTable','editDrTot','editCrTot','editDiff')">+ Tambah Baris</button>
+                    <div style="font-size:13px; font-weight:700;">
+                        Debit: <span id="editDrTot">Rp <?= number_format((float)$focusJournal['total_debit'], 2, ',', '.') ?></span> &nbsp;|&nbsp;
+                        Kredit: <span id="editCrTot">Rp <?= number_format((float)$focusJournal['total_credit'], 2, ',', '.') ?></span> &nbsp;|&nbsp;
+                        Selisih: <span id="editDiff">Rp 0,00</span>
+                    </div>
+                    <button type="submit" class="btn btn-primary" style="background:#EE2726; border-color:#EE2726;">Simpan Perubahan Draft</button>
+                </div>
+            </form>
+        <?php else: ?>
+            <div class="table-responsive">
+                <table class="table" style="margin-bottom: 0; font-size: 13px;">
+                    <thead>
+                        <tr style="background: #f8fafc;">
+                            <th style="padding: 10px 14px;">Kode Akun</th>
+                            <th style="padding: 10px 14px;">Nama Akun</th>
+                            <th style="padding: 10px 14px;">Keterangan Baris</th>
+                            <th class="text-right" style="padding: 10px 14px;">Debit (Dr)</th>
+                            <th class="text-right" style="padding: 10px 14px;">Kredit (Cr)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <?php foreach ($focusLines as $fl): ?>
+                            <tr>
+                                <td style="font-family:monospace; font-weight:600; padding:10px 14px;"><?= e($fl['account_code']) ?></td>
+                                <td style="padding:10px 14px;"><?= e($fl['account_name']) ?></td>
+                                <td style="padding:10px 14px; color:#64748b;"><?= e($fl['description'] ?: '-') ?></td>
+                                <td class="text-right" style="padding:10px 14px;"><?= (float)$fl['debit'] > 0 ? formatRupiah($fl['debit']) : '-' ?></td>
+                                <td class="text-right" style="padding:10px 14px;"><?= (float)$fl['credit'] > 0 ? formatRupiah($fl['credit']) : '-' ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                    </tbody>
+                    <tfoot>
+                        <tr style="background:#f8fafc; font-weight:700; border-top:2px solid #e2e8f0;">
+                            <td colspan="3" class="text-right" style="padding:10px 14px;">TOTAL:</td>
+                            <td class="text-right" style="padding:10px 14px;"><?= formatRupiah((float)$focusJournal['total_debit']) ?></td>
+                            <td class="text-right" style="padding:10px 14px;"><?= formatRupiah((float)$focusJournal['total_credit']) ?></td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+        <?php endif; ?>
+    </div>
+
+    <!-- Modal Reject Manual Journal -->
+    <div id="modalRejectManualJnl" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(15,23,42,0.5); align-items:center; justify-content:center; padding:16px;">
+        <div style="background:#fff; border-radius:10px; max-width:460px; width:100%; overflow:hidden;">
+            <div style="background:#fef2f2; padding:14px 18px; border-bottom:1px solid #fecaca; display:flex; justify-content:space-between;">
+                <h5 style="margin:0; font-size:15px; font-weight:700; color:#991b1b;">Tolak Jurnal Manual</h5>
+                <button type="button" onclick="document.getElementById('modalRejectManualJnl').style.display='none';" style="background:none; border:none; font-size:20px; cursor:pointer;">&times;</button>
+            </div>
+            <form action="index.php?page=reports/journals" method="POST">
+                <?= csrfField() ?>
+                <input type="hidden" name="action" value="reject_manual_journal">
+                <input type="hidden" name="journal_id" value="<?= $focusJournal['id'] ?>">
+                <div style="padding:18px;">
+                    <label class="form-label required">Alasan Penolakan</label>
+                    <textarea name="rejection_reason" class="form-control" rows="3" required placeholder="Jelaskan alasan penolakan untuk revisi Finance..."></textarea>
+                </div>
+                <div style="padding:12px 18px; background:#f8fafc; border-top:1px solid #e2e8f0; display:flex; justify-content:flex-end; gap:8px;">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('modalRejectManualJnl').style.display='none';">Batal</button>
+                    <button type="submit" class="btn btn-danger btn-sm">Tolak &amp; Kembalikan ke Finance</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal Reverse Focus Journal -->
+    <div id="modalReverseFocusJnl" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(15,23,42,0.5); align-items:center; justify-content:center; padding:16px;">
+        <div style="background:#fff; border-radius:10px; max-width:460px; width:100%; overflow:hidden;">
+            <div style="background:#fef2f2; padding:14px 18px; border-bottom:1px solid #fecaca; display:flex; justify-content:space-between;">
+                <h5 style="margin:0; font-size:15px; font-weight:700; color:#991b1b;">Void / Reversal Jurnal Posted</h5>
+                <button type="button" onclick="document.getElementById('modalReverseFocusJnl').style.display='none';" style="background:none; border:none; font-size:20px; cursor:pointer;">&times;</button>
+            </div>
+            <form action="index.php?page=reports/journals" method="POST">
+                <?= csrfField() ?>
+                <input type="hidden" name="action" value="reverse">
+                <input type="hidden" name="journal_id" value="<?= $focusJournal['id'] ?>">
+                <div style="padding:18px;">
+                    <label class="form-label required">Alasan Pembalikan / Void</label>
+                    <input type="text" name="reason" class="form-control" required placeholder="Contoh: Koreksi kesalahan posting akun">
+                </div>
+                <div style="padding:12px 18px; background:#f8fafc; border-top:1px solid #e2e8f0; display:flex; justify-content:flex-end; gap:8px;">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('modalReverseFocusJnl').style.display='none';">Batal</button>
+                    <button type="submit" class="btn btn-danger btn-sm">Proses Reversal</button>
+                </div>
+            </form>
+        </div>
+    </div>
+<?php endif; ?>
+
 <!-- Kartu KPI Ringkasan Double-Entry -->
-<div class="metrics-grid mb-4" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
+<div class="metrics-grid mb-4 no-print" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
     <div class="metric-card">
         <div class="metric-value"><?= formatNumber($metrics['total_entries'] ?? 0, 0) ?> Voucher</div>
         <div class="metric-label">Jumlah Dokumen Jurnal</div>
@@ -355,17 +1015,18 @@ include __DIR__ . '/../../includes/header.php';
 </div>
 
 <!-- Tab Navigation Bar -->
-<div class="tab-nav-container">
+<div class="tab-nav-container no-print">
     <a href="index.php?page=reports/journals&tab=journal<?= $startDate ? '&start_date='.$startDate : '' ?><?= $endDate ? '&end_date='.$endDate : '' ?>" class="tab-nav-item <?= $activeTab === 'journal' ? 'active' : '' ?>">
-        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
         Daftar Jurnal Umum (General Journal)
         <span style="font-size: 11px; background: #e2e8f0; color: #334155; padding: 2px 7px; border-radius: 9999px;">
             <?= count($journals) ?>
         </span>
     </a>
     <a href="index.php?page=reports/journals&tab=ledger<?= $startDate ? '&start_date='.$startDate : '' ?><?= $endDate ? '&end_date='.$endDate : '' ?>" class="tab-nav-item <?= $activeTab === 'ledger' ? 'active' : '' ?>">
-        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 10h18M3 14h18m-9-4v8m-7 4h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
         Buku Besar Akun (General Ledger T-Account)
+    </a>
+    <a href="index.php?page=reports/journals&tab=trial_balance<?= $startDate ? '&start_date='.$startDate : '' ?><?= $endDate ? '&end_date='.$endDate : '' ?>" class="tab-nav-item <?= $activeTab === 'trial_balance' ? 'active' : '' ?>">
+        Neraca Saldo (Trial Balance)
     </a>
 </div>
 
@@ -445,9 +1106,33 @@ include __DIR__ . '/../../includes/header.php';
                             <span style="margin-left:6px; font-family:monospace; font-size:12px; color:#475569;">Ref: <?= e($j['ref_number']) ?></span>
                         <?php endif; ?>
                     </div>
-                    <div style="display:flex; align-items:center; gap:8px;">
-                        <?= getStatusBadge($j['status']) ?>
-                        <?php if ($j['status'] === 'posted' && hasRole(['Administrator', 'admin', 'Finance/Treasury', 'finance', 'Supervisor/Manajer', 'Supervisor / Manajer', 'manajer', 'manager'])): ?>
+                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                        <?php
+                        $jWf = $manualWfMap[$j['id']] ?? ['state' => 'draft', 'submitted_by' => null];
+                        $jWfState = $jWf['state'];
+                        $jSubId = $jWf['submitted_by'] ?: (int)$j['created_by'];
+                        $jIsSelf = ($jSubId === (int)$user['id']);
+                        ?>
+                        <?php if ($j['status'] === 'draft' && $jWfState === 'pending'): ?>
+                            <span class="badge" style="background:#dbeafe; color:#1d4ed8; font-weight:700;">Menunggu Approval Manager</span>
+                        <?php elseif ($j['status'] === 'draft' && $jWfState === 'rejected'): ?>
+                            <span class="badge" style="background:#fee2e2; color:#b91c1c; font-weight:700;">Ditolak Manager</span>
+                        <?php else: ?>
+                            <?= getStatusBadge($j['status']) ?>
+                        <?php endif; ?>
+                        <a href="index.php?page=reports/journals&detail_id=<?= $j['id'] ?>" class="btn btn-secondary btn-sm" style="font-size:11.5px; padding:3px 8px;">Detail / Cetak</a>
+                        <?php if ($isFinanceJournalRole && $j['status'] === 'draft' && $jWfState !== 'pending'): ?>
+                            <a href="index.php?page=reports/journals&edit_id=<?= $j['id'] ?>" class="btn btn-secondary btn-sm" style="font-size:11.5px; padding:3px 8px;">Edit Draft</a>
+                        <?php endif; ?>
+                        <?php if ($isManagerJournalRole && $j['status'] === 'draft' && $jWfState === 'pending' && !$jIsSelf): ?>
+                            <form action="index.php?page=reports/journals" method="POST" style="display:inline;">
+                                <?= csrfField() ?>
+                                <input type="hidden" name="action" value="approve_manual_journal">
+                                <input type="hidden" name="journal_id" value="<?= $j['id'] ?>">
+                                <button type="submit" class="btn btn-primary btn-sm" style="background:#15803d; border-color:#15803d; font-size:11.5px; padding:3px 8px;">✓ Setujui</button>
+                            </form>
+                        <?php endif; ?>
+                        <?php if ($j['status'] === 'posted' && ($isFinanceJournalRole || $isManagerJournalRole)): ?>
                             <button type="button" class="btn btn-danger btn-sm" onclick="openModal('modal-rev-jnl-<?= $j['id'] ?>')" style="font-size:11.5px; padding:3px 8px;">
                                 ↺ Balik Jurnal
                             </button>
@@ -689,7 +1374,253 @@ include __DIR__ . '/../../includes/header.php';
 
     <?php endif; ?>
 
+<?php elseif ($activeTab === 'trial_balance'): ?>
+<!-- ============================================================== -->
+<!-- TAB 3: NERACA SALDO (TRIAL BALANCE - POSTED ENTRIES ONLY)      -->
+<!-- ============================================================== -->
+    <div class="card mb-4 no-print" style="border-radius: 8px;">
+        <div style="padding: 14px 18px;">
+            <form action="index.php" method="GET" class="filter-bar" style="margin-bottom:0; display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
+                <input type="hidden" name="page" value="reports/journals">
+                <input type="hidden" name="tab" value="trial_balance">
+                <div class="filter-group">
+                    <label style="font-size:12px; margin-right:4px; color:#64748b;">Dari:</label>
+                    <input type="date" name="start_date" value="<?= e($startDate) ?>" style="font-size:13px;">
+                </div>
+                <div class="filter-group">
+                    <label style="font-size:12px; margin-right:4px; color:#64748b;">Sampai:</label>
+                    <input type="date" name="end_date" value="<?= e($endDate) ?>" style="font-size:13px;">
+                </div>
+                <button type="submit" class="btn btn-secondary btn-sm" style="font-size:13px; font-weight:600;">Tampilkan Neraca Saldo</button>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="window.print();" style="font-size:13px; font-weight:600;">Cetak Neraca Saldo (PDF)</button>
+            </form>
+        </div>
+    </div>
+
+    <div class="card" style="border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.04);">
+        <div class="card-header" style="background: #f8fafc; padding: 12px 18px; display: flex; justify-content: space-between; align-items: center;">
+            <span class="card-title" style="font-size: 14px; font-weight: 700; color: #1e293b;">
+                Neraca Saldo (Trial Balance) &mdash; Hanya Jurnal Berstatus POSTED
+            </span>
+            <span style="font-size: 12px; font-weight: 700; color: <?= abs($tbTotalSaldoDr - $tbTotalSaldoCr) <= 0.01 ? '#15803d' : '#dc2626' ?>;">
+                <?= abs($tbTotalSaldoDr - $tbTotalSaldoCr) <= 0.01 ? '✓ SEIMBANG (BALANCED)' : '✗ SELISIH: ' . formatRupiah(abs($tbTotalSaldoDr - $tbTotalSaldoCr)) ?>
+            </span>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-striped" style="font-size: 13px; margin-bottom: 0;">
+                <thead>
+                    <tr style="background: #f1f5f9;">
+                        <th style="padding: 10px 14px;">Kode Akun</th>
+                        <th style="padding: 10px 14px;">Nama Akun COA</th>
+                        <th style="padding: 10px 14px;">Tipe</th>
+                        <th class="text-right" style="padding: 10px 14px;">Mutasi Debit</th>
+                        <th class="text-right" style="padding: 10px 14px;">Mutasi Kredit</th>
+                        <th class="text-right" style="padding: 10px 14px;">Saldo Debit</th>
+                        <th class="text-right" style="padding: 10px 14px;">Saldo Kredit</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php if (empty($trialBalanceRows)): ?>
+                        <tr><td colspan="7" class="text-center text-muted" style="padding: 28px;">Belum ada mutasi jurnal posted pada periode ini.</td></tr>
+                    <?php else: ?>
+                        <?php foreach ($trialBalanceRows as $tb): ?>
+                            <tr>
+                                <td style="font-family: monospace; font-weight: 600; padding: 10px 14px;"><?= e($tb['code']) ?></td>
+                                <td style="padding: 10px 14px;"><?= e($tb['name']) ?></td>
+                                <td style="padding: 10px 14px;"><span class="badge badge-secondary"><?= e(strtoupper($tb['type'])) ?></span></td>
+                                <td class="text-right" style="padding: 10px 14px;"><?= formatRupiah($tb['sum_dr']) ?></td>
+                                <td class="text-right" style="padding: 10px 14px;"><?= formatRupiah($tb['sum_cr']) ?></td>
+                                <td class="text-right" style="padding: 10px 14px; font-weight: 700;"><?= $tb['saldo_dr'] > 0 ? formatRupiah($tb['saldo_dr']) : '-' ?></td>
+                                <td class="text-right" style="padding: 10px 14px; font-weight: 700;"><?= $tb['saldo_cr'] > 0 ? formatRupiah($tb['saldo_cr']) : '-' ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </tbody>
+                <tfoot>
+                    <tr style="background: #f8fafc; font-weight: 800; border-top: 2px solid #e2e8f0;">
+                        <td colspan="3" class="text-right" style="padding: 12px 14px;">TOTAL NERACA SALDO:</td>
+                        <td class="text-right" style="padding: 12px 14px; color: #0284c7;"><?= formatRupiah($tbTotalMutasiDr) ?></td>
+                        <td class="text-right" style="padding: 12px 14px; color: #d97706;"><?= formatRupiah($tbTotalMutasiCr) ?></td>
+                        <td class="text-right" style="padding: 12px 14px; color: #15803d;"><?= formatRupiah($tbTotalSaldoDr) ?></td>
+                        <td class="text-right" style="padding: 12px 14px; color: #15803d;"><?= formatRupiah($tbTotalSaldoCr) ?></td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+    </div>
+
 <?php endif; ?>
+
+<?php if ($isFinanceJournalRole): ?>
+<!-- MODAL TAMBAH JURNAL MANUAL INTERNAL -->
+<div id="modalManualJournal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(15,23,42,0.55); align-items:center; justify-content:center; padding:16px; overflow-y:auto;">
+    <div style="background:#fff; border-radius:10px; max-width:920px; width:100%; overflow:hidden; box-shadow:0 20px 25px -5px rgba(0,0,0,0.2);">
+        <div style="background:#f8fafc; padding:14px 20px; border-bottom:1px solid #e2e8f0; display:flex; justify-content:space-between; align-items:center;">
+            <div>
+                <h5 style="margin:0; font-size:16px; font-weight:800; color:#0f172a;">Tambah Jurnal Umum Manual (Internal)</h5>
+                <div style="font-size:12px; color:#64748b;">Disimpan sebagai Draft (belum memengaruhi Buku Besar hingga disetujui Manager)</div>
+            </div>
+            <button type="button" onclick="closeManualJournalModal();" style="background:none; border:none; font-size:22px; cursor:pointer; color:#64748b;">&times;</button>
+        </div>
+        <form action="index.php?page=reports/journals&tab=journal" method="POST" id="formCreateManualJournal">
+            <?= csrfField() ?>
+            <input type="hidden" name="action" value="create_manual_draft">
+            <input type="hidden" name="submission_token" value="<?= e($manualSubmissionToken) ?>">
+            <input type="hidden" name="submit_mode" id="manualSubmitMode" value="draft">
+            <div style="padding:18px 20px; max-height:75vh; overflow-y:auto;">
+                <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:12px; margin-bottom:16px;">
+                    <div>
+                        <label class="form-label">Nomor Jurnal (Otomatis)</label>
+                        <input type="text" class="form-control" value="<?= e($nextEntryNumberPreview) ?>" readonly style="background:#f1f5f9; font-family:monospace; font-weight:700;">
+                    </div>
+                    <div>
+                        <label class="form-label required">Tanggal Jurnal</label>
+                        <input type="date" name="entry_date" class="form-control" value="<?= date('Y-m-d') ?>" required>
+                    </div>
+                    <div>
+                        <label class="form-label">No. Referensi</label>
+                        <input type="text" name="ref_number" class="form-control" placeholder="Mis. MEMO-001">
+                    </div>
+                    <div>
+                        <label class="form-label required">Keterangan / Memo</label>
+                        <input type="text" name="description" class="form-control" placeholder="Keterangan transaksi..." required>
+                    </div>
+                </div>
+
+                <div class="table-responsive">
+                    <table class="table" style="font-size:13px;" id="manualLinesTable">
+                        <thead>
+                            <tr style="background:#f8fafc;">
+                                <th style="width:34%;">Akun COA Aktif</th>
+                                <th style="width:28%;">Keterangan Baris</th>
+                                <th style="width:16%;">Debit (Rp)</th>
+                                <th style="width:16%;">Kredit (Rp)</th>
+                                <th style="width:6%;"></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr class="jnl-row">
+                                <td>
+                                    <select name="account_id[]" class="form-control" required>
+                                        <option value="">-- Pilih Akun COA --</option>
+                                        <?php foreach ($allAccounts as $acc): ?>
+                                            <option value="<?= $acc['id'] ?>">[<?= e($acc['code']) ?>] <?= e($acc['name']) ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </td>
+                                <td><input type="text" name="line_description[]" class="form-control" placeholder="Memo baris..."></td>
+                                <td><input type="number" step="0.01" min="0" name="debit[]" class="form-control text-right jnl-dr" value="0" oninput="onManualAmountInput(this,'dr'); recalcTableTotals('manualLinesTable','manDrTot','manCrTot','manDiff');"></td>
+                                <td><input type="number" step="0.01" min="0" name="credit[]" class="form-control text-right jnl-cr" value="0" oninput="onManualAmountInput(this,'cr'); recalcTableTotals('manualLinesTable','manDrTot','manCrTot','manDiff');"></td>
+                                <td><button type="button" class="btn btn-danger btn-sm" onclick="removeJnlRow(this,'manualLinesTable','manDrTot','manCrTot','manDiff')">&times;</button></td>
+                            </tr>
+                            <tr class="jnl-row">
+                                <td>
+                                    <select name="account_id[]" class="form-control" required>
+                                        <option value="">-- Pilih Akun COA --</option>
+                                        <?php foreach ($allAccounts as $acc): ?>
+                                            <option value="<?= $acc['id'] ?>">[<?= e($acc['code']) ?>] <?= e($acc['name']) ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </td>
+                                <td><input type="text" name="line_description[]" class="form-control" placeholder="Memo baris..."></td>
+                                <td><input type="number" step="0.01" min="0" name="debit[]" class="form-control text-right jnl-dr" value="0" oninput="onManualAmountInput(this,'dr'); recalcTableTotals('manualLinesTable','manDrTot','manCrTot','manDiff');"></td>
+                                <td><input type="number" step="0.01" min="0" name="credit[]" class="form-control text-right jnl-cr" value="0" oninput="onManualAmountInput(this,'cr'); recalcTableTotals('manualLinesTable','manDrTot','manCrTot','manDiff');"></td>
+                                <td><button type="button" class="btn btn-danger btn-sm" onclick="removeJnlRow(this,'manualLinesTable','manDrTot','manCrTot','manDiff')">&times;</button></td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-top:10px; padding:12px 14px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px;">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="addJnlRow('manualLinesTable','manDrTot','manCrTot','manDiff')">+ Tambah Baris</button>
+                    <div style="display:flex; gap:18px; font-size:13.5px; font-weight:700;">
+                        <span>Total Debit: <strong id="manDrTot" style="color:#0284c7;">Rp 0,00</strong></span>
+                        <span>Total Kredit: <strong id="manCrTot" style="color:#d97706;">Rp 0,00</strong></span>
+                        <span>Selisih: <strong id="manDiff" style="color:#15803d;">Rp 0,00</strong></span>
+                    </div>
+                </div>
+            </div>
+            <div style="background:#f8fafc; padding:12px 20px; border-top:1px solid #e2e8f0; display:flex; justify-content:flex-end; gap:8px;">
+                <button type="button" class="btn btn-secondary" onclick="closeManualJournalModal();">Batal</button>
+                <button type="submit" class="btn btn-secondary" onclick="document.getElementById('manualSubmitMode').value='draft';" style="font-weight:700;">Simpan sebagai Draft</button>
+                <button type="submit" class="btn btn-primary" onclick="document.getElementById('manualSubmitMode').value='submit';" style="background:#EE2726; border-color:#EE2726; font-weight:700;">Simpan &amp; Ajukan ke Manager</button>
+            </div>
+        </form>
+    </div>
+</div>
+<?php endif; ?>
+
+<script>
+const coaOptionsHtml = `<option value="">-- Pilih Akun COA --</option><?php foreach ($allAccounts as $acc): ?><option value="<?= $acc['id'] ?>">[<?= e($acc['code']) ?>] <?= e(addslashes($acc['name'])) ?></option><?php endforeach; ?>`;
+
+function openManualJournalModal() {
+    const el = document.getElementById('modalManualJournal');
+    if (el) { el.style.display = 'flex'; recalcTableTotals('manualLinesTable','manDrTot','manCrTot','manDiff'); }
+}
+function closeManualJournalModal() {
+    const el = document.getElementById('modalManualJournal');
+    if (el) el.style.display = 'none';
+}
+function fmtRp(val) {
+    return 'Rp ' + Number(val || 0).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function onManualAmountInput(inp, side) {
+    const row = inp.closest('tr');
+    if (!row) return;
+    const val = parseFloat(inp.value || '0');
+    if (val > 0) {
+        const other = row.querySelector(side === 'dr' ? '.jnl-cr' : '.jnl-dr');
+        if (other && parseFloat(other.value || '0') > 0) other.value = '0';
+    }
+}
+function recalcTableTotals(tableId, drElId, crElId, diffElId) {
+    const tbl = document.getElementById(tableId);
+    if (!tbl) return;
+    let sumDr = 0, sumCr = 0;
+    tbl.querySelectorAll('tbody tr').forEach(tr => {
+        const dr = parseFloat((tr.querySelector('.jnl-dr') || {}).value || '0') || 0;
+        const cr = parseFloat((tr.querySelector('.jnl-cr') || {}).value || '0') || 0;
+        sumDr += dr;
+        sumCr += cr;
+    });
+    const diff = Math.abs(sumDr - sumCr);
+    const elDr = document.getElementById(drElId);
+    const elCr = document.getElementById(crElId);
+    const elDf = document.getElementById(diffElId);
+    if (elDr) elDr.textContent = fmtRp(sumDr);
+    if (elCr) elCr.textContent = fmtRp(sumCr);
+    if (elDf) {
+        elDf.textContent = fmtRp(diff);
+        elDf.style.color = (diff <= 0.01 && sumDr > 0) ? '#15803d' : '#dc2626';
+    }
+}
+function addJnlRow(tableId, drElId, crElId, diffElId) {
+    const tbl = document.getElementById(tableId);
+    if (!tbl) return;
+    const tbody = tbl.querySelector('tbody');
+    const tr = document.createElement('tr');
+    tr.className = 'jnl-row';
+    tr.innerHTML = `
+        <td><select name="account_id[]" class="form-control" required>${coaOptionsHtml}</select></td>
+        <td><input type="text" name="line_description[]" class="form-control" placeholder="Memo baris..."></td>
+        <td><input type="number" step="0.01" min="0" name="debit[]" class="form-control text-right jnl-dr" value="0" oninput="onManualAmountInput(this,'dr'); recalcTableTotals('${tableId}','${drElId}','${crElId}','${diffElId}');"></td>
+        <td><input type="number" step="0.01" min="0" name="credit[]" class="form-control text-right jnl-cr" value="0" oninput="onManualAmountInput(this,'cr'); recalcTableTotals('${tableId}','${drElId}','${crElId}','${diffElId}');"></td>
+        <td><button type="button" class="btn btn-danger btn-sm" onclick="removeJnlRow(this,'${tableId}','${drElId}','${crElId}','${diffElId}')">&times;</button></td>
+    `;
+    tbody.appendChild(tr);
+}
+function removeJnlRow(btn, tableId, drElId, crElId, diffElId) {
+    const tbl = document.getElementById(tableId);
+    if (!tbl) return;
+    const rows = tbl.querySelectorAll('tbody tr');
+    if (rows.length <= 2) {
+        alert('Jurnal manual minimal harus memiliki 2 baris akun.');
+        return;
+    }
+    btn.closest('tr').remove();
+    recalcTableTotals(tableId, drElId, crElId, diffElId);
+}
+</script>
 
 <!-- Modals for Journal Reversal -->
 <?php if (!empty($journals)): ?>

@@ -16,14 +16,31 @@ $user = currentUser();
 $selectedPdoId = (int)($_GET['id'] ?? 0);
 $isDetailMode = ($selectedPdoId > 0);
 
-// Handle Finance Manager Verification POST (alur approval dipertahankan, sumber biaya tunggal)
-if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['verify_finance'])) {
+// Handle HPP Authorization Workflow POST (Separation of Duties: Finance Submit -> Manager Approve/Reject -> System Post)
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && (isset($_POST['submit_hpp']) || isset($_POST['approve_hpp']) || isset($_POST['reject_hpp']) || isset($_POST['verify_finance']))) {
     requireCsrf();
     $targetId = (int)($_POST['production_order_id'] ?? 0);
-    $notes    = trim($_POST['verification_notes'] ?? 'Diverifikasi dan disahkan oleh Finance & Accounting Manager');
+    $actionType = isset($_POST['approve_hpp']) ? 'approve'
+        : (isset($_POST['reject_hpp']) ? 'reject'
+        : (isset($_POST['submit_hpp']) ? 'submit' : 'legacy_verify'));
 
-    if (!hasRole(['Finance/Treasury', 'Supervisor/Manajer', 'Supervisor / Manajer', 'Administrator', 'finance', 'manajer', 'manager', 'admin'])) {
-        setFlash('error', 'Hanya Manajer Keuangan / Supervisor yang berwenang memverifikasi laporan HPP produksi.');
+    $isFinanceRole = hasRole(['Finance/Treasury', 'finance', 'akuntansi', 'Administrator', 'admin']);
+    $isManagerRole = hasRole(['Supervisor/Manajer', 'Supervisor / Manajer', 'manajer', 'manager', 'Administrator', 'admin']);
+
+    if ($actionType === 'legacy_verify') {
+        setFlash('error', 'Otorisasi HPP memerlukan pengajuan oleh Finance dan persetujuan terpisah oleh Manager.');
+        header('Location: index.php?page=production/hpp_summary&id=' . $targetId);
+        exit;
+    }
+
+    if ($actionType === 'submit' && !$isFinanceRole) {
+        setFlash('error', 'Akses ditolak: Hanya Finance/Akuntansi yang berwenang memeriksa dan mengajukan verifikasi HPP.');
+        header('Location: index.php?page=production/hpp_summary&id=' . $targetId);
+        exit;
+    }
+
+    if (in_array($actionType, ['approve', 'reject'], true) && !$isManagerRole) {
+        setFlash('error', 'Akses ditolak: Hanya Manager/Supervisor yang berwenang menyetujui atau menolak otorisasi HPP.');
         header('Location: index.php?page=production/hpp_summary&id=' . $targetId);
         exit;
     }
@@ -32,7 +49,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['verify_financ
         $db->beginTransaction();
 
         $stmtOrd = $db->prepare("
-            SELECT pdo.*, i.name AS product_name, i.cost_price, u.name AS unit_name,
+            SELECT pdo.*, i.name AS product_name, i.cost_price, COALESCE(u.name, 'Unit') AS unit_name,
                    (SELECT COALESCE(SUM(mii.qty * COALESCE(i2.cost_price, 0)), 0)
                     FROM material_issue_items mii
                     JOIN material_issues mi ON mii.material_issue_id = mi.id
@@ -53,31 +70,88 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['verify_financ
             throw new Exception('Data Perintah Produksi (SPK) tidak ditemukan.');
         }
 
-        $stmtDupApp = $db->prepare("SELECT COUNT(*) FROM approvals WHERE entity_type = 'production_hpp' AND entity_id = :id AND decision = 'approved'");
-        $stmtDupApp->execute([':id' => $targetId]);
-        $alreadyApproved = (int)$stmtDupApp->fetchColumn() > 0;
+        $metrics = hppComputeOrderMetrics($ordRow);
+        $elig = hppValidateAuthorizationEligibility($db, $ordRow, $metrics);
+        $wf = hppGetApprovalWorkflowState($db, $targetId);
 
-        $stmtDupJ = $db->prepare("
-            SELECT COUNT(*) FROM journal_entries
-            WHERE (ref_type IN ('production_hpp', 'production_order') AND ref_id = :id1)
-               OR (ref_type = 'production_qc_release' AND ref_id IN (SELECT id FROM production_outputs WHERE production_order_id = :id2))
-        ");
-        $stmtDupJ->execute([':id1' => $targetId, ':id2' => $targetId]);
-        $alreadyJournaled = (int)$stmtDupJ->fetchColumn() > 0;
+        if ($actionType === 'submit') {
+            if (!$elig['eligible']) {
+                throw new Exception('HPP tidak memenuhi syarat pengajuan: ' . implode(' ', $elig['reasons']));
+            }
+            if ($wf['state'] === 'pending') {
+                throw new Exception('Pengajuan verifikasi HPP sudah berstatus Menunggu Persetujuan Manager.');
+            }
+            if ($wf['state'] === 'approved') {
+                throw new Exception('HPP SPK ini sudah disetujui dan difinalisasi sebelumnya.');
+            }
 
-        if (!$alreadyApproved) {
-            ApprovalService::approve('production_hpp', $targetId, "HPP-PDO-{$targetId}", $user['id'], $notes, $db);
+            $notes = trim((string)($_POST['verification_notes'] ?? ''));
+            if ($notes === '') {
+                $notes = 'Biaya produksi telah diperiksa dan diajukan oleh Finance untuk otorisasi Manager.';
+            }
+
+            $appId = ApprovalService::submit('production_hpp', $targetId, $ordRow['po_number'], $notes, $db);
+            $db->prepare("UPDATE approvals SET approved_by = :uid WHERE id = :aid")
+               ->execute([':uid' => $user['id'], ':aid' => $appId]);
+
+            logAudit($user['id'], 'submit_hpp_verification', 'production_orders', $targetId, null, json_encode([
+                'po_number' => $ordRow['po_number'],
+                'total_hpp' => $metrics['cost_total'],
+                'notes'     => $notes,
+            ]));
+
+            if (class_exists('NotificationService')) {
+                NotificationService::create(
+                    'manajer',
+                    'Pengajuan Otorisasi HPP: ' . $ordRow['po_number'],
+                    'Finance mengajukan verifikasi HPP ' . $ordRow['po_number'] . ' sebesar Rp ' . number_format($metrics['cost_total'], 0, ',', '.'),
+                    'info',
+                    'production',
+                    'index.php?page=production/hpp_summary&id=' . $targetId,
+                    'production_hpp',
+                    $targetId
+                );
+            }
+
+            $db->commit();
+            setFlash('success', "Verifikasi HPP {$ordRow['po_number']} berhasil diajukan ke Manager untuk persetujuan.");
+            header('Location: index.php?page=production/hpp_summary&id=' . $targetId);
+            exit;
         }
 
-        $journalMsg = '';
-        if (!$alreadyJournaled) {
-            $metrics = hppComputeOrderMetrics($ordRow);
-            $qtyBasis = $metrics['has_actual_output'] ? $metrics['actual_qty'] : $metrics['target_qty'];
-            $finalTotalCost = $metrics['cost_total'];
+        if ($actionType === 'approve') {
+            if ($wf['state'] !== 'pending') {
+                throw new Exception('HPP harus diajukan terlebih dahulu oleh Finance sebelum dapat disetujui dan diposting.');
+            }
+            if ($wf['submitted_by'] !== null && (int)$wf['submitted_by'] === (int)$user['id']) {
+                throw new Exception('Pemisahan tugas (SoD): Pengaju verifikasi tidak diperbolehkan menyetujui HPP miliknya sendiri.');
+            }
+            if (!$elig['eligible']) {
+                throw new Exception('HPP tidak memenuhi syarat pengesahan: ' . implode(' ', $elig['reasons']));
+            }
 
-            if ($finalTotalCost > 0) {
-                $accFinished = JournalService::requireAccountIdByCode('1340', $db);
-                $accWip      = JournalService::requireAccountIdByCode(['1330', '5200', '5100'], $db);
+            $notes = trim((string)($_POST['approval_notes'] ?? ''));
+            if ($notes === '') {
+                $notes = 'Disetujui oleh Manager & diposting otomatis ke Buku Besar.';
+            }
+
+            ApprovalService::approve('production_hpp', $targetId, $ordRow['po_number'], $user['id'], $notes, $db);
+
+            // Cegah jurnal HPP ganda (pertahankan jurnal operasional material_issue / production_order)
+            $stmtDupJ = $db->prepare("
+                SELECT COUNT(*) FROM journal_entries
+                WHERE ref_type = 'production_hpp' AND ref_id = :id AND status != 'reversed'
+            ");
+            $stmtDupJ->execute([':id' => $targetId]);
+            $alreadyJournaled = (int)$stmtDupJ->fetchColumn() > 0;
+
+            $journalMsg = '';
+            if (!$alreadyJournaled) {
+                $qtyBasis = $metrics['actual_qty'];
+                $finalTotalCost = $metrics['cost_total'];
+                $accFinished = JournalService::requireAccountIdByCode(['1-1330', '1340'], $db);
+                $accWip      = JournalService::requireAccountIdByCode(['1-1320', '1330', '5-2000', '5200'], $db);
+
                 JournalService::createEntry(
                     date('Y-m-d'),
                     'production_hpp',
@@ -92,17 +166,59 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['verify_financ
                     true,
                     $db
                 );
-                $journalMsg = ' dan Jurnal HPP seimbang telah difinalisasi ke Buku Besar';
+                $journalMsg = ' dan Jurnal HPP final telah diposting ke Buku Besar';
+            } else {
+                $journalMsg = ' (Jurnal HPP sudah tercatat — duplikasi dicegah)';
             }
-        } else {
-            $journalMsg = ' (Jurnal HPP sudah tercatat sebelumnya — duplikasi dicegah)';
+
+            logAudit($user['id'], 'approve_hpp', 'production_orders', $targetId, null, json_encode([
+                'po_number' => $ordRow['po_number'],
+                'total_hpp' => $metrics['cost_total'],
+                'notes'     => $notes,
+            ]));
+
+            $db->commit();
+            setFlash('success', "HPP {$ordRow['po_number']} disetujui oleh Manager{$journalMsg}.");
+            header('Location: index.php?page=production/hpp_summary&id=' . $targetId);
+            exit;
         }
 
-        logAudit($user['id'], 'verify_hpp', 'production_orders', $targetId, null, 'Verifikasi biaya produksi & finalisasi HPP oleh Finance/Manager');
-        $db->commit();
-        setFlash('success', "Laporan Biaya & HPP Produksi berhasil diverifikasi oleh Finance/Manager{$journalMsg}.");
-        header('Location: index.php?page=production/hpp_summary&id=' . $targetId);
-        exit;
+        if ($actionType === 'reject') {
+            if ($wf['state'] !== 'pending') {
+                throw new Exception('Hanya pengajuan HPP berstatus Menunggu Persetujuan yang dapat ditolak.');
+            }
+            if ($wf['submitted_by'] !== null && (int)$wf['submitted_by'] === (int)$user['id']) {
+                throw new Exception('Pemisahan tugas (SoD): Pengaju tidak dapat menolak pengajuan miliknya sendiri.');
+            }
+            $reason = trim((string)($_POST['rejection_reason'] ?? ''));
+            if ($reason === '') {
+                throw new Exception('Alasan penolakan HPP wajib diisi.');
+            }
+
+            ApprovalService::reject('production_hpp', $targetId, $ordRow['po_number'], $user['id'], $reason, $db);
+            logAudit($user['id'], 'reject_hpp', 'production_orders', $targetId, null, json_encode([
+                'po_number' => $ordRow['po_number'],
+                'reason'    => $reason,
+            ]));
+
+            if (class_exists('NotificationService')) {
+                NotificationService::create(
+                    'finance',
+                    'HPP Ditolak Manager: ' . $ordRow['po_number'],
+                    'Pengajuan HPP ' . $ordRow['po_number'] . ' ditolak: ' . $reason,
+                    'warning',
+                    'production',
+                    'index.php?page=production/hpp_summary&id=' . $targetId,
+                    'production_hpp',
+                    $targetId
+                );
+            }
+
+            $db->commit();
+            setFlash('warning', "Pengajuan HPP {$ordRow['po_number']} ditolak oleh Manager dan dikembalikan ke Finance.");
+            header('Location: index.php?page=production/hpp_summary&id=' . $targetId);
+            exit;
+        }
     } catch (Exception $e) {
         if ($db->inTransaction()) $db->rollBack();
         setFlash('error', $e->getMessage());
@@ -374,6 +490,8 @@ if ($isDetailMode) {
         $machineMinutes = (int)$stmtMm->fetchColumn();
 
         $approvalHist = ApprovalService::getHistory('production_hpp', $selectedPdoId);
+        $activeEligibility = hppValidateAuthorizationEligibility($db, $activePdo, $activeMetrics);
+        $wfState = hppGetApprovalWorkflowState($db, $selectedPdoId);
     }
 }
 
@@ -702,13 +820,22 @@ include __DIR__ . '/../../includes/header.php';
                                     <?= $row['has_actual_output'] ? 'Rp ' . number_format($row['cost_per_unit'], 2, ',', '.') : '<span style="color:#94a3b8;font-weight:500;">-</span>' ?>
                                 </td>
                                 <td class="text-center" style="padding: 12px 14px;">
-                                    <?php if ($row['is_verified'] > 0): ?>
+                                    <?php $dec = $row['latest_approval_decision'] ?? null; ?>
+                                    <?php if ($dec === 'approved' || $row['is_verified'] > 0): ?>
                                         <span class="badge" style="background: #dcfce7; color: #15803d; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
-                                            Diverifikasi
+                                            Disetujui
+                                        </span>
+                                    <?php elseif ($dec === 'pending'): ?>
+                                        <span class="badge" style="background: #dbeafe; color: #1d4ed8; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
+                                            Menunggu Manager
+                                        </span>
+                                    <?php elseif ($dec === 'rejected'): ?>
+                                        <span class="badge" style="background: #fee2e2; color: #b91c1c; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
+                                            Ditolak
                                         </span>
                                     <?php else: ?>
                                         <span class="badge" style="background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
-                                            Menunggu
+                                            Belum Diajukan
                                         </span>
                                     <?php endif; ?>
                                 </td>
@@ -851,20 +978,50 @@ include __DIR__ . '/../../includes/header.php';
                 Rincian kalkulasi biaya aktual, pemakaian bahan, alokasi BTKL &amp; BOP untuk penetapan HPP
             </div>
         </div>
-        <div class="page-actions no-print" style="display: flex; gap: 8px;">
+        <div class="page-actions no-print" style="display: flex; gap: 8px; flex-wrap: wrap;">
             <a href="index.php?page=production/hpp_summary" class="btn btn-secondary" style="font-size: 13px; font-weight: 600;">
                 &laquo; Kembali ke Dashboard HPP
             </a>
             <button type="button" class="btn btn-secondary" onclick="window.print();" style="font-size: 13px; font-weight: 600;">
                 Cetak Laporan Biaya (PDF)
             </button>
-            <?php if (empty($approvalHist) && hasRole(['Finance/Treasury', 'Supervisor/Manajer', 'Supervisor / Manajer', 'Administrator', 'finance', 'manajer', 'manager', 'admin'])): ?>
-                <button type="button" class="btn btn-primary" onclick="document.getElementById('modalVerifyHpp').style.display='block';" style="background: #EE2726; border-color: #EE2726; font-size: 13px; font-weight: 700;">
-                    ✓ Verifikasi &amp; Sahkan HPP
+            <?php
+            $isFinUser = hasRole(['Finance/Treasury', 'finance', 'akuntansi', 'Administrator', 'admin']);
+            $isMgrUser = hasRole(['Supervisor/Manajer', 'Supervisor / Manajer', 'manajer', 'manager', 'Administrator', 'admin']);
+            $isSelfSubmitter = ($wfState['submitted_by'] !== null && (int)$wfState['submitted_by'] === (int)$user['id']);
+            ?>
+            <?php if ($isFinUser && in_array($wfState['state'], ['unsubmitted', 'rejected'], true)): ?>
+                <?php if ($activeEligibility['eligible']): ?>
+                    <button type="button" class="btn btn-primary" onclick="document.getElementById('modalSubmitHpp').style.display='flex';" style="background: #EE2726; border-color: #EE2726; font-size: 13px; font-weight: 700;">
+                        Ajukan Verifikasi HPP
+                    </button>
+                <?php else: ?>
+                    <button type="button" class="btn btn-secondary" disabled title="Komponen biaya atau status produksi/QC belum lengkap" style="font-size: 13px; font-weight: 700; opacity: 0.6; cursor: not-allowed;">
+                        Ajukan Verifikasi HPP (Belum Memenuhi Syarat)
+                    </button>
+                <?php endif; ?>
+            <?php endif; ?>
+            <?php if ($isMgrUser && $wfState['state'] === 'pending' && !$isSelfSubmitter): ?>
+                <button type="button" class="btn btn-primary" onclick="document.getElementById('modalApproveHpp').style.display='flex';" style="background: #15803d; border-color: #15803d; font-size: 13px; font-weight: 700;">
+                    ✓ Setujui &amp; Posting HPP
+                </button>
+                <button type="button" class="btn btn-danger" onclick="document.getElementById('modalRejectHpp').style.display='flex';" style="font-size: 13px; font-weight: 700;">
+                    ✗ Tolak HPP
                 </button>
             <?php endif; ?>
         </div>
     </div>
+
+    <?php if (!$activeEligibility['eligible']): ?>
+        <div style="background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; padding: 12px 16px; border-radius: 8px; font-size: 12.5px; margin-bottom: 16px;">
+            <strong>Pengesahan HPP Diblokir (Syarat Belum Terpenuhi):</strong>
+            <ul style="margin: 6px 0 0 18px; padding: 0;">
+                <?php foreach ($activeEligibility['reasons'] as $rs): ?>
+                    <li><?= e($rs) ?></li>
+                <?php endforeach; ?>
+            </ul>
+        </div>
+    <?php endif; ?>
 
     <?php if (!empty($excludedAssetRows)): ?>
         <div style="background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; padding: 10px 14px; border-radius: 8px; font-size: 12.5px; margin-bottom: 16px;">
@@ -875,7 +1032,7 @@ include __DIR__ . '/../../includes/header.php';
         </div>
     <?php endif; ?>
 
-    <!-- Panel Info SPK & Status Verifikasi -->
+    <!-- Panel Info SPK & Status Otorisasi -->
     <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px 20px; margin-bottom: 24px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px;">
         <div>
             <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; color: #64748b;">Produk Jadi</div>
@@ -897,21 +1054,46 @@ include __DIR__ . '/../../includes/header.php';
             <div style="font-size: 11px; color: #64748b;"><?= $machineMinutes ?> menit waktu operasi</div>
         </div>
         <div>
-            <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; color: #64748b;">Status Pengesahan Finance</div>
+            <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; color: #64748b;">Status Otorisasi &amp; PIC</div>
             <div>
-                <?php if (!empty($approvalHist)): ?>
+                <?php if ($wfState['state'] === 'approved'): ?>
                     <span class="badge" style="background: #dcfce7; color: #15803d; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
-                        ✓ Disahkan oleh Finance
+                        ✓ Disetujui &amp; Diposting
+                    </span>
+                <?php elseif ($wfState['state'] === 'pending'): ?>
+                    <span class="badge" style="background: #dbeafe; color: #1d4ed8; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
+                        Menunggu Persetujuan Manager
+                    </span>
+                <?php elseif ($wfState['state'] === 'rejected'): ?>
+                    <span class="badge" style="background: #fee2e2; color: #b91c1c; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
+                        Ditolak Manager (Revisi)
                     </span>
                 <?php else: ?>
                     <span class="badge" style="background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
-                        Menunggu Pengesahan
+                        Belum Diajukan Finance
                     </span>
                 <?php endif; ?>
             </div>
-            <div style="font-size: 11px; color: #64748b; margin-top: 2px;">
-                Planner: <?= e($activePdo['creator_name'] ?? 'PPIC Planner') ?>
+            <div style="font-size: 11px; color: #475569; margin-top: 4px;">
+                <?php if ($wfState['state'] === 'approved'): ?>
+                    PIC Berikutnya: <strong>Selesai</strong>
+                    <?php if ($wfState['journal_number']): ?> &bull; Jurnal: <code><?= e($wfState['journal_number']) ?></code><?php endif; ?>
+                <?php elseif ($wfState['state'] === 'pending'): ?>
+                    PIC Berikutnya: <strong>Manager / Supervisor</strong>
+                    <?= $isSelfSubmitter ? ' <span style="color:#b45309;">(Self-approval diblokir)</span>' : '' ?>
+                <?php else: ?>
+                    PIC Berikutnya: <strong>Finance / Akuntansi</strong>
+                <?php endif; ?>
             </div>
+            <?php if ($wfState['submitted_by_name']): ?>
+                <div style="font-size: 11px; color: #64748b;">Pemeriksa: <?= e($wfState['submitted_by_name']) ?> (<?= formatDateTime($wfState['submitted_at']) ?>)</div>
+            <?php endif; ?>
+            <?php if ($wfState['decided_by_name']): ?>
+                <div style="font-size: 11px; color: #64748b;"><?= $wfState['state'] === 'rejected' ? 'Penolak' : 'Penyetuju' ?>: <?= e($wfState['decided_by_name']) ?> (<?= formatDateTime($wfState['decided_at']) ?>)</div>
+            <?php endif; ?>
+            <?php if ($wfState['state'] === 'rejected' && $wfState['decision_notes']): ?>
+                <div style="font-size: 11px; color: #b91c1c; margin-top: 2px;">Alasan: <?= e($wfState['decision_notes']) ?></div>
+            <?php endif; ?>
         </div>
     </div>
 
@@ -1100,56 +1282,107 @@ include __DIR__ . '/../../includes/header.php';
     <!-- TANDA TANGAN OTORISASI INTERNAL -->
     <div class="signature-grid">
         <div class="sig-box">
-            <div style="font-size: 11px; font-weight: 700; color: #64748b;">DIBUAT OLEH:</div>
+            <div style="font-size: 11px; font-weight: 700; color: #64748b;">DIBUAT OLEH (PRODUKSI):</div>
             <div style="height: 50px; display: flex; align-items: center; justify-content: center; font-weight: 700; color: #0f172a;">
                 <?= e($activePdo['creator_name'] ?? 'Supervisor Produksi') ?>
             </div>
-            <div style="font-size: 11px; color: #64748b; border-top: 1px solid #cbd5e1; padding-top: 4px;">Supervisor Produksi</div>
+            <div style="font-size: 11px; color: #64748b; border-top: 1px solid #cbd5e1; padding-top: 4px;">PPIC / Supervisor Produksi</div>
         </div>
         <div class="sig-box">
-            <div style="font-size: 11px; font-weight: 700; color: #64748b;">DIPERIKSA OLEH:</div>
+            <div style="font-size: 11px; font-weight: 700; color: #64748b;">DIPERIKSA &amp; DIAJUKAN OLEH (FINANCE):</div>
             <div style="height: 50px; display: flex; align-items: center; justify-content: center; font-weight: 700; color: #0f172a;">
-                Budi Santoso, S.Ak
+                <?= $wfState['submitted_by_name'] ? e($wfState['submitted_by_name']) : '(Belum Diajukan)' ?>
             </div>
-            <div style="font-size: 11px; color: #64748b; border-top: 1px solid #cbd5e1; padding-top: 4px;">Cost Accounting Specialist</div>
+            <div style="font-size: 11px; color: #64748b; border-top: 1px solid #cbd5e1; padding-top: 4px;">
+                Finance / Cost Accounting<?= $wfState['submitted_at'] ? ' &bull; ' . formatDateTime($wfState['submitted_at']) : '' ?>
+            </div>
         </div>
         <div class="sig-box">
-            <div style="font-size: 11px; font-weight: 700; color: #64748b;">DISETUJUI OLEH:</div>
-            <div style="height: 50px; display: flex; align-items: center; justify-content: center; font-weight: 700; color: #15803d;">
-                <?= !empty($approvalHist) ? '✓ ' . e($approvalHist[0]['approver_name'] ?? 'Finance Manager') : '(Menunggu Otorisasi)' ?>
+            <div style="font-size: 11px; font-weight: 700; color: #64748b;">DISETUJUI OLEH (MANAGER):</div>
+            <div style="height: 50px; display: flex; align-items: center; justify-content: center; font-weight: 700; color: <?= $wfState['state'] === 'approved' ? '#15803d' : ($wfState['state'] === 'rejected' ? '#b91c1c' : '#64748b') ?>;">
+                <?php if ($wfState['state'] === 'approved'): ?>
+                    ✓ <?= e($wfState['decided_by_name'] ?? 'Manager') ?>
+                <?php elseif ($wfState['state'] === 'rejected'): ?>
+                    ✗ Ditolak: <?= e($wfState['decided_by_name'] ?? 'Manager') ?>
+                <?php else: ?>
+                    (Menunggu Otorisasi Manager)
+                <?php endif; ?>
             </div>
-            <div style="font-size: 11px; color: #64748b; border-top: 1px solid #cbd5e1; padding-top: 4px;">Finance &amp; Accounting Manager</div>
+            <div style="font-size: 11px; color: #64748b; border-top: 1px solid #cbd5e1; padding-top: 4px;">
+                Manager / Supervisor<?= $wfState['decided_at'] ? ' &bull; ' . formatDateTime($wfState['decided_at']) : '' ?>
+            </div>
         </div>
     </div>
 
-    <!-- MODAL VERIFIKASI FINANCE -->
-    <div class="modal fade" id="modalVerifyHpp" tabindex="-1" role="dialog" style="display:none; background:rgba(0,0,0,0.5);">
-        <div class="modal-dialog" role="document" style="max-width: 480px; margin: 80px auto;">
-            <div class="modal-content" style="border-radius: 10px; overflow: hidden;">
-                <div class="modal-header" style="background: #f8fafc; border-bottom: 1px solid #e2e8f0; padding: 14px 18px;">
-                    <h5 class="modal-title" style="font-size: 15px; font-weight: 700; margin: 0; color: #0f172a;">Pengesahan Laporan HPP Produksi</h5>
-                    <button type="button" class="close" onclick="document.getElementById('modalVerifyHpp').style.display='none';">&times;</button>
-                </div>
-                <form action="index.php?page=production/hpp_summary&id=<?= $activePdo['id'] ?>" method="POST">
-                    <?= csrfField() ?>
-                    <input type="hidden" name="production_order_id" value="<?= $activePdo['id'] ?>">
-                    <div class="modal-body" style="padding: 18px;">
-                        <p style="font-size: 13.5px; color: #334155; margin-bottom: 14px;">
-                            Dengan mengesahkan laporan ini, Anda menyatakan bahwa seluruh kalkulasi biaya bahan baku, jam kerja operator, dan alokasi overhead telah diverifikasi sesuai standar akuntansi manufaktur PT Mayora Indah Tbk.
-                        </p>
-                        <div class="form-group" style="margin-bottom: 0;">
-                            <label class="form-label required">Catatan Pengesahan Finance</label>
-                            <input type="text" name="verification_notes" class="form-control" value="Biaya bahan baku, tenaga kerja, dan overhead telah diverifikasi akurat & balance." required>
-                        </div>
-                    </div>
-                    <div class="modal-footer" style="background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 12px 18px; display: flex; justify-content: flex-end; gap: 8px;">
-                        <button type="button" class="btn btn-secondary" onclick="document.getElementById('modalVerifyHpp').style.display='none';">Batal</button>
-                        <button type="submit" name="verify_finance" value="1" class="btn btn-primary" style="background: #EE2726; border-color: #EE2726; font-weight: 700;">
-                            Sahkan &amp; Tandatangani HPP
-                        </button>
-                    </div>
-                </form>
+    <!-- MODAL PENGAJUAN VERIFIKASI FINANCE -->
+    <div id="modalSubmitHpp" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(15,23,42,0.5); align-items:center; justify-content:center; padding:16px;">
+        <div style="background:#fff; border-radius:10px; max-width:480px; width:100%; overflow:hidden; box-shadow:0 20px 25px -5px rgba(0,0,0,0.2);">
+            <div style="background:#f8fafc; border-bottom:1px solid #e2e8f0; padding:14px 18px; display:flex; justify-content:space-between; align-items:center;">
+                <h5 style="font-size:15px; font-weight:700; margin:0; color:#0f172a;">Ajukan Verifikasi HPP ke Manager</h5>
+                <button type="button" onclick="document.getElementById('modalSubmitHpp').style.display='none';" style="background:none; border:none; font-size:20px; cursor:pointer;">&times;</button>
             </div>
+            <form action="index.php?page=production/hpp_summary&id=<?= $activePdo['id'] ?>" method="POST">
+                <?= csrfField() ?>
+                <input type="hidden" name="production_order_id" value="<?= $activePdo['id'] ?>">
+                <div style="padding:18px;">
+                    <p style="font-size:13.5px; color:#334155; margin-bottom:12px;">
+                        Pengajuan ini akan meneruskan laporan HPP <strong><?= e($activePdo['po_number']) ?></strong> sebesar <strong>Rp <?= number_format($detailTotalCost, 0, ',', '.') ?></strong> kepada Manager untuk disetujui sebelum jurnal final diposting.
+                    </p>
+                    <label class="form-label required">Catatan Pemeriksaan Finance</label>
+                    <input type="text" name="verification_notes" class="form-control" value="Biaya BBL, BTKL, dan BOP telah diperiksa lengkap dan sesuai." required>
+                </div>
+                <div style="background:#f8fafc; border-top:1px solid #e2e8f0; padding:12px 18px; display:flex; justify-content:flex-end; gap:8px;">
+                    <button type="button" class="btn btn-secondary" onclick="document.getElementById('modalSubmitHpp').style.display='none';">Batal</button>
+                    <button type="submit" name="submit_hpp" value="1" class="btn btn-primary" style="background:#EE2726; border-color:#EE2726; font-weight:700;">Ajukan Verifikasi</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- MODAL PERSETUJUAN MANAGER -->
+    <div id="modalApproveHpp" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(15,23,42,0.5); align-items:center; justify-content:center; padding:16px;">
+        <div style="background:#fff; border-radius:10px; max-width:480px; width:100%; overflow:hidden; box-shadow:0 20px 25px -5px rgba(0,0,0,0.2);">
+            <div style="background:#f8fafc; border-bottom:1px solid #e2e8f0; padding:14px 18px; display:flex; justify-content:space-between; align-items:center;">
+                <h5 style="font-size:15px; font-weight:700; margin:0; color:#0f172a;">Persetujuan &amp; Posting Jurnal HPP</h5>
+                <button type="button" onclick="document.getElementById('modalApproveHpp').style.display='none';" style="background:none; border:none; font-size:20px; cursor:pointer;">&times;</button>
+            </div>
+            <form action="index.php?page=production/hpp_summary&id=<?= $activePdo['id'] ?>" method="POST">
+                <?= csrfField() ?>
+                <input type="hidden" name="production_order_id" value="<?= $activePdo['id'] ?>">
+                <div style="padding:18px;">
+                    <p style="font-size:13.5px; color:#334155; margin-bottom:12px;">
+                        Menyetujui pengajuan ini akan mengesahkan HPP <strong><?= e($activePdo['po_number']) ?></strong> dan memposting jurnal final otomatis ke Buku Besar.
+                    </p>
+                    <label class="form-label required">Catatan Persetujuan Manager</label>
+                    <input type="text" name="approval_notes" class="form-control" value="Disetujui untuk finalisasi HPP dan posting jurnal ke Buku Besar." required>
+                </div>
+                <div style="background:#f8fafc; border-top:1px solid #e2e8f0; padding:12px 18px; display:flex; justify-content:flex-end; gap:8px;">
+                    <button type="button" class="btn btn-secondary" onclick="document.getElementById('modalApproveHpp').style.display='none';">Batal</button>
+                    <button type="submit" name="approve_hpp" value="1" class="btn btn-primary" style="background:#15803d; border-color:#15803d; font-weight:700;">✓ Setujui &amp; Posting HPP</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- MODAL PENOLAKAN MANAGER -->
+    <div id="modalRejectHpp" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(15,23,42,0.5); align-items:center; justify-content:center; padding:16px;">
+        <div style="background:#fff; border-radius:10px; max-width:480px; width:100%; overflow:hidden; box-shadow:0 20px 25px -5px rgba(0,0,0,0.2);">
+            <div style="background:#fef2f2; border-bottom:1px solid #fecaca; padding:14px 18px; display:flex; justify-content:space-between; align-items:center;">
+                <h5 style="font-size:15px; font-weight:700; margin:0; color:#991b1b;">Tolak Pengajuan HPP</h5>
+                <button type="button" onclick="document.getElementById('modalRejectHpp').style.display='none';" style="background:none; border:none; font-size:20px; cursor:pointer;">&times;</button>
+            </div>
+            <form action="index.php?page=production/hpp_summary&id=<?= $activePdo['id'] ?>" method="POST">
+                <?= csrfField() ?>
+                <input type="hidden" name="production_order_id" value="<?= $activePdo['id'] ?>">
+                <div style="padding:18px;">
+                    <label class="form-label required">Alasan Penolakan (Wajib Diisi)</label>
+                    <textarea name="rejection_reason" class="form-control" rows="3" placeholder="Jelaskan koreksi biaya yang diperlukan Finance..." required></textarea>
+                </div>
+                <div style="background:#f8fafc; border-top:1px solid #e2e8f0; padding:12px 18px; display:flex; justify-content:flex-end; gap:8px;">
+                    <button type="button" class="btn btn-secondary" onclick="document.getElementById('modalRejectHpp').style.display='none';">Batal</button>
+                    <button type="submit" name="reject_hpp" value="1" class="btn btn-danger" style="font-weight:700;">Tolak &amp; Kembalikan ke Finance</button>
+                </div>
+            </form>
         </div>
     </div>
 
