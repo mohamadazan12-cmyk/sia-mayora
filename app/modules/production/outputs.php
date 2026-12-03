@@ -136,11 +136,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_realization'])
                 $batchNumber = sprintf('BATCH-FG-%s-%s-%03d', date('Ymd'), $pdoId, random_int(100, 999));
             }
 
-            // Cegah duplikasi batch pada double submit
-            $stmtDupBatch = $db->prepare("SELECT id FROM production_outputs WHERE production_order_id = :pdo_id AND batch_number = :bnum LIMIT 1");
-            $stmtDupBatch->execute([':pdo_id' => $pdoId, ':bnum' => $batchNumber]);
-            if ($stmtDupBatch->fetchColumn()) {
-                throw new Exception("Batch {$batchNumber} untuk SPK {$selectedPdo['po_number']} sudah tercatat sebelumnya.");
+            // Cegah duplikasi batch pada double submit atau bentrok batch_number di product_batches
+            $stmtDupBatch = $db->prepare("SELECT id FROM production_outputs WHERE batch_number = :bnum LIMIT 1");
+            $stmtDupBatch->execute([':bnum' => $batchNumber]);
+            $stmtDupPb = $db->prepare("SELECT id FROM product_batches WHERE batch_number = :bnum LIMIT 1");
+            $stmtDupPb->execute([':bnum' => $batchNumber]);
+            if ($stmtDupBatch->fetchColumn() || $stmtDupPb->fetchColumn()) {
+                throw new Exception("Nomor Batch {$batchNumber} sudah digunakan sebelumnya. Gunakan nomor batch unik.");
             }
 
             // 1. Buat antrean QC otomatis (Pending QC) jika ada hasil good/rework
@@ -751,7 +753,24 @@ include __DIR__ . '/../../includes/header.php';
                         <div class="col-md-3">
                             <div class="form-group">
                                 <label class="form-label required" style="font-size: 12px; font-weight: 600;">Nomor Batch Baru</label>
-                                <input type="text" name="batch_number" class="form-control" style="font-weight: 700; color: #0f172a;" value="BATCH-FG-<?= date('Ymd') ?>-001" required>
+                                <?php
+                                $batchPrefix = 'BATCH-FG-' . date('Ymd') . '-';
+                                $stmtLastB = $db->prepare("
+                                    SELECT batch_number FROM (
+                                        SELECT batch_number FROM product_batches WHERE batch_number LIKE :p1
+                                        UNION ALL
+                                        SELECT batch_number FROM production_outputs WHERE batch_number LIKE :p2
+                                    ) t ORDER BY batch_number DESC LIMIT 1
+                                ");
+                                $stmtLastB->execute([':p1' => $batchPrefix . '%', ':p2' => $batchPrefix . '%']);
+                                $lastB = $stmtLastB->fetchColumn();
+                                $nextSeq = 1;
+                                if ($lastB && preg_match('/-(\d+)$/', $lastB, $bm)) {
+                                    $nextSeq = (int)$bm[1] + 1;
+                                }
+                                $defaultBatchNum = $batchPrefix . str_pad((string)$nextSeq, 3, '0', STR_PAD_LEFT);
+                                ?>
+                                <input type="text" name="batch_number" class="form-control" style="font-weight: 700; color: #0f172a;" value="<?= e($defaultBatchNum) ?>" required>
                             </div>
                         </div>
                         <div class="col-md-3">
