@@ -9,6 +9,10 @@ $breadcrumbCategory = 'Pengeluaran';
 
 $db = getDbConnection();
 $user = currentUser();
+require_once __DIR__ . '/../../services/notification_service.php';
+
+$canManagePr = hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'gudang', 'Petugas Gudang', 'purchasing', 'pembelian', 'Petugas Pembelian']);
+$canCreatePoFromPr = hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'purchasing', 'pembelian', 'Petugas Pembelian']);
 
 $prId = (int)($_GET['id'] ?? 0);
 if ($prId <= 0) {
@@ -63,11 +67,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 
+    if (!$canManagePr && in_array($action, ['submit_approval', 'cancel_pr', 'delete_pr'])) {
+        setFlash('error', 'Anda tidak memiliki hak otorisasi untuk memodifikasi dokumen PR ini.');
+        header("Location: index.php?page=expenditure_procurement/pr_detail&id={$prId}");
+        exit;
+    }
+
     try {
         if ($action === 'submit_approval' && $pr['status'] === 'draft') {
             $upd = $db->prepare("UPDATE purchase_requisitions SET status = 'pending_approval', updated_at = NOW(), updated_by = :uid WHERE id = :id");
             $upd->execute([':uid' => $user['id'], ':id' => $prId]);
             ApprovalService::submit('purchase_requisition', $prId, $pr['pr_number'], 'Diajukan untuk persetujuan', $db);
+            if (class_exists('NotificationService')) {
+                NotificationService::create([
+                    'user_id'   => null,
+                    'role_code' => 'manager',
+                    'title'     => "Persetujuan PR {$pr['pr_number']}",
+                    'message'   => "PR {$pr['pr_number']} menunggu persetujuan Manajer.",
+                    'type'      => 'warning',
+                    'category'  => 'procurement',
+                    'link'      => "index.php?page=expenditure_procurement/pr_detail&id={$prId}",
+                    'ref_type'  => 'purchase_requisition',
+                    'ref_id'    => $prId,
+                ]);
+            }
             setFlash('success', 'Permintaan Pembelian berhasil diajukan untuk persetujuan.');
         } elseif ($action === 'approve' && $pr['status'] === 'pending_approval') {
             // Update budget used amount if budget assigned
@@ -79,6 +102,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $upd = $db->prepare("UPDATE purchase_requisitions SET status = 'approved', updated_at = NOW(), updated_by = :uid WHERE id = :id");
             $upd->execute([':uid' => $user['id'], ':id' => $prId]);
             ApprovalService::approve('purchase_requisition', $prId, $pr['pr_number'], $user['id'], $reason, $db);
+            if (class_exists('NotificationService')) {
+                NotificationService::create([
+                    'user_id'   => null,
+                    'role_code' => 'purchasing',
+                    'title'     => "PR Disetujui: {$pr['pr_number']}",
+                    'message'   => "PR {$pr['pr_number']} telah disetujui Manajer. Silakan proses menjadi Purchase Order (PO).",
+                    'type'      => 'success',
+                    'category'  => 'procurement',
+                    'link'      => "index.php?page=expenditure_procurement/pr_detail&id={$prId}",
+                    'ref_type'  => 'purchase_requisition',
+                    'ref_id'    => $prId,
+                ]);
+                if (!empty($pr['requested_by'])) {
+                    NotificationService::create([
+                        'user_id'   => (int)$pr['requested_by'],
+                        'role_code' => null,
+                        'title'     => "PR Anda Disetujui: {$pr['pr_number']}",
+                        'message'   => "PR {$pr['pr_number']} telah disetujui dan diteruskan ke Purchasing untuk dibuatkan PO.",
+                        'type'      => 'info',
+                        'category'  => 'procurement',
+                        'link'      => "index.php?page=expenditure_procurement/pr_detail&id={$prId}",
+                        'ref_type'  => 'purchase_requisition',
+                        'ref_id'    => $prId,
+                    ]);
+                }
+            }
             setFlash('success', 'Permintaan Pembelian berhasil disetujui.');
         } elseif ($action === 'reject' && $pr['status'] === 'pending_approval') {
             if (empty($reason)) {
@@ -87,6 +136,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $upd = $db->prepare("UPDATE purchase_requisitions SET status = 'rejected', updated_at = NOW(), updated_by = :uid WHERE id = :id");
             $upd->execute([':uid' => $user['id'], ':id' => $prId]);
             ApprovalService::reject('purchase_requisition', $prId, $pr['pr_number'], $user['id'], $reason, $db);
+            if (class_exists('NotificationService') && !empty($pr['requested_by'])) {
+                NotificationService::create([
+                    'user_id'   => (int)$pr['requested_by'],
+                    'role_code' => null,
+                    'title'     => "PR Ditolak: {$pr['pr_number']}",
+                    'message'   => "PR {$pr['pr_number']} ditolak Manajer. Alasan: {$reason}",
+                    'type'      => 'danger',
+                    'category'  => 'procurement',
+                    'link'      => "index.php?page=expenditure_procurement/pr_detail&id={$prId}",
+                    'ref_type'  => 'purchase_requisition',
+                    'ref_id'    => $prId,
+                ]);
+            }
             setFlash('warning', 'Permintaan Pembelian telah ditolak.');
         } elseif ($action === 'revision' && $pr['status'] === 'pending_approval') {
             if (empty($reason)) {
@@ -95,6 +157,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $upd = $db->prepare("UPDATE purchase_requisitions SET status = 'revision', updated_at = NOW(), updated_by = :uid WHERE id = :id");
             $upd->execute([':uid' => $user['id'], ':id' => $prId]);
             ApprovalService::requestRevision('purchase_requisition', $prId, $pr['pr_number'], $user['id'], $reason, $db);
+            if (class_exists('NotificationService') && !empty($pr['requested_by'])) {
+                NotificationService::create([
+                    'user_id'   => (int)$pr['requested_by'],
+                    'role_code' => null,
+                    'title'     => "Revisi PR: {$pr['pr_number']}",
+                    'message'   => "PR {$pr['pr_number']} perlu direvisi. Catatan: {$reason}",
+                    'type'      => 'warning',
+                    'category'  => 'procurement',
+                    'link'      => "index.php?page=expenditure_procurement/pr_create&id={$prId}",
+                    'ref_type'  => 'purchase_requisition',
+                    'ref_id'    => $prId,
+                ]);
+            }
             setFlash('warning', 'Permintaan revisi berhasil dikirim.');
         } elseif ($action === 'cancel_pr') {
             $cancelReason = trim($_POST['cancel_reason'] ?? '');
@@ -172,22 +247,22 @@ include __DIR__ . '/../../includes/header.php';
     </div>
     <div class="page-actions" style="display: flex; gap: 8px; flex-wrap: wrap;">
         <a href="index.php?page=expenditure_procurement/pr" class="btn btn-secondary">&laquo; Kembali</a>
-        <?php if (in_array($pr['status'], ['draft', 'revision'])): ?>
+        <?php if ($canManagePr && in_array($pr['status'], ['draft', 'revision'])): ?>
             <a href="index.php?page=expenditure_procurement/pr_create&id=<?= $pr['id'] ?>" class="btn btn-warning">
                 ✏️ Edit PR
             </a>
         <?php endif; ?>
-        <?php if ($pr['status'] === 'approved'): ?>
+        <?php if ($canCreatePoFromPr && $pr['status'] === 'approved'): ?>
             <a href="index.php?page=expenditure_procurement/po_create&pr_id=<?= $pr['id'] ?>" class="btn btn-success">
                 + Buat PO dari PR Ini
             </a>
         <?php endif; ?>
-        <?php if (in_array($pr['status'], ['draft', 'pending_approval', 'approved']) && $pr['status'] !== 'ordered'): ?>
+        <?php if ($canManagePr && in_array($pr['status'], ['draft', 'pending_approval', 'approved']) && $pr['status'] !== 'ordered'): ?>
             <button type="button" class="btn btn-danger" onclick="openModal('cancel-pr-modal')">
                 ✕ Batalkan PR
             </button>
         <?php endif; ?>
-        <?php if ($pr['status'] === 'draft'): ?>
+        <?php if ($canManagePr && $pr['status'] === 'draft'): ?>
             <form action="index.php?page=expenditure_procurement/pr_detail&id=<?= $prId ?>" method="POST" style="display:inline;" data-confirm="Hapus draf PR <?= e($pr['pr_number']) ?> secara permanen?" data-confirm-title="Konfirmasi Tindakan">
                 <?= csrfField() ?>
                 <input type="hidden" name="action" value="delete_pr">
@@ -198,6 +273,8 @@ include __DIR__ . '/../../includes/header.php';
         <?php endif; ?>
     </div>
 </div>
+
+<?= renderWorkflowBanner('purchase_requisition', $pr['status']) ?>
 
 <div class="detail-grid">
     <div class="detail-item">
@@ -308,7 +385,7 @@ include __DIR__ . '/../../includes/header.php';
             </form>
         </div>
     </div>
-<?php elseif ($pr['status'] === 'draft'): ?>
+<?php elseif ($canManagePr && $pr['status'] === 'draft'): ?>
     <div class="card">
         <div class="card-body" style="display: flex; justify-content: flex-end;">
             <form action="index.php?page=expenditure_procurement/pr_detail&id=<?= $prId ?>" method="POST">

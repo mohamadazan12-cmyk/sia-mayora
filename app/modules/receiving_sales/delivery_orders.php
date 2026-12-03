@@ -76,9 +76,11 @@ include __DIR__ . '/../../includes/header.php';
         <div class="page-subtitle">Siklus Penerimaan &bull; Pengeluaran Barang Jadi dari Gudang, Ekspedisi, dan Bukti Serah Terima</div>
     </div>
     <div class="page-actions">
-        <a href="index.php?page=receiving_sales/delivery_order_create" class="btn btn-primary">
-            + Buat Surat Jalan Baru
-        </a>
+        <?php if (hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'gudang', 'Petugas Gudang'])): ?>
+            <a href="index.php?page=receiving_sales/delivery_order_create" class="btn btn-primary">
+                + Buat Surat Jalan Baru
+            </a>
+        <?php endif; ?>
     </div>
 </div>
 

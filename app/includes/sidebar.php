@@ -462,6 +462,9 @@ if (!function_exists('isNavActive')) {
             <a href="index.php?page=expenditure_procurement/gr" class="nav-subitem <?= isNavActive($page, 'expenditure_procurement/gr') ? 'active on' : '' ?>">
                 &bull; Penerimaan Barang (GR)
             </a>
+            <a href="index.php?page=expenditure_procurement/pr" class="nav-subitem <?= isNavActive($page, 'expenditure_procurement/pr') ? 'active on' : '' ?>">
+                &bull; Permintaan Pembelian (PR)
+            </a>
             <a href="index.php?page=production/material_requisitions" class="nav-subitem <?= isNavActive($page, 'production/material_requisitions') ? 'active on' : '' ?>">
                 &bull; Pengeluaran Bahan (MR)
             </a>

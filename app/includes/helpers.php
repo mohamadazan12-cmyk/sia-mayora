@@ -735,3 +735,87 @@ function getSystemNotificationCount($user = null) {
     }
 }
 
+/**
+ * Informasi status workflow, role penanggung jawab berikutnya, dan tindakan selanjutnya.
+ */
+function getWorkflowStepInfo($docType, $status) {
+    $map = [
+        'purchase_requisition' => [
+            'draft'            => ['next_role' => 'Pemohon (Gudang / Purchasing)', 'next_action' => 'Lengkapi item dan ajukan PR untuk persetujuan Manajer'],
+            'revision'         => ['next_role' => 'Pemohon (Gudang / Purchasing)', 'next_action' => 'Perbaiki PR sesuai catatan revisi lalu ajukan ulang'],
+            'pending_approval' => ['next_role' => 'Supervisor / Manajer', 'next_action' => 'Tinjau kebutuhan pengadaan lalu Setujui, Revisi, atau Tolak PR'],
+            'approved'         => ['next_role' => 'Petugas Pembelian (Purchasing)', 'next_action' => 'Proses PR yang disetujui menjadi Purchase Order (PO)'],
+            'ordered'          => ['next_role' => 'Petugas Gudang', 'next_action' => 'Pantau pengiriman vendor dan lakukan Penerimaan Barang (GR)'],
+            'rejected'         => ['next_role' => '-', 'next_action' => 'PR ditolak; buat PR baru jika kebutuhan masih berlaku'],
+            'cancelled'        => ['next_role' => '-', 'next_action' => 'Dokumen PR dibatalkan'],
+        ],
+        'purchase_order' => [
+            'draft'            => ['next_role' => 'Petugas Pembelian (Purchasing)', 'next_action' => 'Lengkapi vendor & item lalu ajukan PO'],
+            'pending_approval' => ['next_role' => 'Supervisor / Manajer', 'next_action' => 'Setujui atau tolak Purchase Order'],
+            'approved'         => ['next_role' => 'Petugas Gudang', 'next_action' => 'Terima barang dari pemasok melalui Penerimaan Barang (GR)'],
+            'sent'             => ['next_role' => 'Petugas Gudang', 'next_action' => 'Terima barang dari pemasok melalui Penerimaan Barang (GR)'],
+            'partially_received' => ['next_role' => 'Petugas Gudang', 'next_action' => 'Lanjutkan penerimaan sisa barang (GR)'],
+            'received'         => ['next_role' => 'Finance / Treasury', 'next_action' => 'Verifikasi faktur pemasok dan proses pelunasan'],
+            'cancelled'        => ['next_role' => '-', 'next_action' => 'PO dibatalkan'],
+        ],
+        'material_requisition' => [
+            'draft'     => ['next_role' => 'Production Manager', 'next_action' => 'Ajukan permintaan bahan (MR) ke Gudang'],
+            'submitted' => ['next_role' => 'Petugas Gudang', 'next_action' => 'Periksa stok & keluarkan bahan baku (atau ajukan PR jika stok kurang)'],
+            'approved'  => ['next_role' => 'Petugas Gudang', 'next_action' => 'Keluarkan bahan baku dari gudang ke lantai produksi'],
+            'issued'    => ['next_role' => 'Production Manager', 'next_action' => 'Jalankan produksi dan catat realisasi hasil produksi'],
+            'cancelled' => ['next_role' => '-', 'next_action' => 'MR dibatalkan'],
+        ],
+        'production_order' => [
+            'draft'            => ['next_role' => 'Production Manager', 'next_action' => 'Finalisasi rencana bahan & mesin lalu terbitkan SPK'],
+            'pending_approval' => ['next_role' => 'Supervisor / Manajer', 'next_action' => 'Setujui atau tolak Perintah Kerja Produksi (SPK)'],
+            'approved'         => ['next_role' => 'Production Manager & Petugas Gudang', 'next_action' => 'Ajukan MR / proses Pengeluaran Bahan Baku dari gudang'],
+            'waiting_material' => ['next_role' => 'Petugas Gudang & Purchasing', 'next_action' => 'Ajukan PR pengadaan bahan kurang, terima barang (GR), lalu keluarkan bahan'],
+            'in_progress'      => ['next_role' => 'Production Manager', 'next_action' => 'Catat aktivitas mesin & realisasi output produksi'],
+            'waiting_qc'       => ['next_role' => 'Petugas QC', 'next_action' => 'Lakukan inspeksi mutu (Pass / Rework / Reject)'],
+            'rework'           => ['next_role' => 'Production Manager', 'next_action' => 'Lakukan pengerjaan ulang dan catat ulang realisasi'],
+            'completed'        => ['next_role' => 'Finance / Akuntansi', 'next_action' => 'Verifikasi & tutup HPP produksi pada Laporan Produksi & HPP'],
+            'cancelled'        => ['next_role' => '-', 'next_action' => 'SPK dibatalkan'],
+        ],
+        'sales_order' => [
+            'draft'            => ['next_role' => 'Petugas Penjualan', 'next_action' => 'Lengkapi pesanan lalu ajukan / terbitkan Sales Order'],
+            'pending_approval' => ['next_role' => 'Supervisor / Manajer', 'next_action' => 'Setujui atau tolak Sales Order / Credit Override'],
+            'approved'         => ['next_role' => 'Petugas Gudang', 'next_action' => 'Siapkan barang & terbitkan Surat Jalan (DO)'],
+            'picking'          => ['next_role' => 'Petugas Gudang', 'next_action' => 'Selesaikan picking & kirim barang melalui Surat Jalan (DO)'],
+            'packed'           => ['next_role' => 'Petugas Gudang', 'next_action' => 'Kirim barang & konfirmasi Surat Jalan (DO)'],
+            'shipped'          => ['next_role' => 'Finance / Treasury', 'next_action' => 'Terbitkan Faktur Penjualan & pantau piutang'],
+            'completed'        => ['next_role' => 'Finance / Treasury', 'next_action' => 'Terbitkan Faktur & catat pelunasan pelanggan jika belum lunas'],
+            'cancelled'        => ['next_role' => '-', 'next_action' => 'Sales Order dibatalkan'],
+        ],
+    ];
+
+    $statusKey = strtolower(trim((string)$status));
+    if (isset($map[$docType][$statusKey])) {
+        return $map[$docType][$statusKey];
+    }
+    return ['next_role' => '-', 'next_action' => 'Pantau status dokumen'];
+}
+
+function renderWorkflowBanner($docType, $status, $extraNote = '') {
+    $info = getWorkflowStepInfo($docType, $status);
+    $badge = getStatusBadge($status);
+    $noteHtml = $extraNote !== '' ? '<div style="font-size:12px; color:#475569; margin-top:4px;">' . e($extraNote) . '</div>' : '';
+    return '
+    <div class="card" style="margin-bottom: 16px; border-left: 4px solid #2563eb; background: #f8fafc;">
+        <div class="card-body" style="padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between;">
+            <div>
+                <div style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 700;">Status Transaksi</div>
+                <div style="margin-top: 3px;">' . $badge . '</div>
+            </div>
+            <div>
+                <div style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 700;">Penanggung Jawab Berikutnya</div>
+                <div style="margin-top: 3px; font-weight: 700; color: #1e293b;">' . e($info['next_role']) . '</div>
+            </div>
+            <div style="flex: 1; min-width: 240px;">
+                <div style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 700;">Tindakan Selanjutnya</div>
+                <div style="margin-top: 3px; font-size: 13px; color: #0f172a; font-weight: 600;">' . e($info['next_action']) . '</div>
+                ' . $noteHtml . '
+            </div>
+        </div>
+    </div>';
+}
+

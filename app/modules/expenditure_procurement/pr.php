@@ -133,9 +133,11 @@ include __DIR__ . '/../../includes/header.php';
         <div class="page-subtitle">Siklus Pengeluaran &bull; Pengajuan Kebutuhan Bahan dan Barang</div>
     </div>
     <div class="page-actions">
-        <a href="index.php?page=expenditure_procurement/pr_create" class="btn btn-primary">
-            + Buat PR Baru
-        </a>
+        <?php if (hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'gudang', 'Petugas Gudang', 'purchasing', 'pembelian', 'Petugas Pembelian'])): ?>
+            <a href="index.php?page=expenditure_procurement/pr_create" class="btn btn-primary">
+                + Buat PR Baru
+            </a>
+        <?php endif; ?>
     </div>
 </div>
 
@@ -174,18 +176,24 @@ include __DIR__ . '/../../includes/header.php';
                     <th>Keperluan / Alasan</th>
                     <th class="text-right">Estimasi Biaya</th>
                     <th class="text-center">Status</th>
+                    <th>Penanggung Jawab Berikutnya</th>
                     <th class="text-center">Aksi</th>
                 </tr>
             </thead>
             <tbody>
                 <?php if (empty($prList)): ?>
                     <tr>
-                        <td colspan="8" class="text-center" style="padding: 24px; color: var(--text-muted);">
+                        <td colspan="9" class="text-center" style="padding: 24px; color: var(--text-muted);">
                             Tidak ada data permintaan pembelian yang ditemukan.
                         </td>
                     </tr>
                 <?php else: ?>
-                    <?php foreach ($prList as $pr): ?>
+                    <?php
+                        $canManagePrList = hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'gudang', 'Petugas Gudang', 'purchasing', 'pembelian', 'Petugas Pembelian']);
+                    ?>
+                    <?php foreach ($prList as $pr):
+                        $prWf = getWorkflowStepInfo('purchase_requisition', $pr['status']);
+                    ?>
                         <tr>
                             <td><strong><?= e($pr['pr_number']) ?></strong></td>
                             <td><?= formatDate($pr['request_date']) ?></td>
@@ -194,21 +202,25 @@ include __DIR__ . '/../../includes/header.php';
                             <td><?= e($pr['reason'] ?: '-') ?></td>
                             <td class="text-right font-weight-bold"><?= formatRupiah($pr['total_estimated']) ?></td>
                             <td class="text-center"><?= getStatusBadge($pr['status']) ?></td>
+                            <td style="font-size: 12px;">
+                                <div style="font-weight: 700; color: #1e293b;"><?= e($prWf['next_role']) ?></div>
+                                <div style="color: #64748b; font-size: 11px;"><?= e($prWf['next_action']) ?></div>
+                            </td>
                             <td class="text-center" style="white-space: nowrap;">
                                 <a href="index.php?page=expenditure_procurement/pr_detail&id=<?= $pr['id'] ?>" class="btn btn-sm btn-secondary" title="Detail Dokumen">
                                     Detail
                                 </a>
-                                <?php if (in_array($pr['status'], ['draft', 'revision'])): ?>
+                                <?php if ($canManagePrList && in_array($pr['status'], ['draft', 'revision'])): ?>
                                     <a href="index.php?page=expenditure_procurement/pr_create&id=<?= $pr['id'] ?>" class="btn btn-sm btn-warning" title="Edit PR">
                                         Edit
                                     </a>
                                 <?php endif; ?>
-                                <?php if (in_array($pr['status'], ['draft', 'pending_approval', 'approved']) && $pr['status'] !== 'ordered'): ?>
+                                <?php if ($canManagePrList && in_array($pr['status'], ['draft', 'pending_approval', 'approved']) && $pr['status'] !== 'ordered'): ?>
                                     <button type="button" class="btn btn-sm btn-danger" onclick="openCancelModal(<?= $pr['id'] ?>, '<?= e($pr['pr_number']) ?>')" title="Batalkan PR">
                                         Batal
                                     </button>
                                 <?php endif; ?>
-                                <?php if ($pr['status'] === 'draft'): ?>
+                                <?php if ($canManagePrList && $pr['status'] === 'draft'): ?>
                                     <form action="index.php?page=expenditure_procurement/pr" method="POST" style="display:inline;" data-confirm="Hapus draf PR <?= e($pr['pr_number']) ?>?" data-confirm-title="Konfirmasi Tindakan">
                                         <?= csrfField() ?>
                                         <input type="hidden" name="action" value="delete_pr">

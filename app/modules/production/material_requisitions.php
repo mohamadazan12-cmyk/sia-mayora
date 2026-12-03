@@ -10,6 +10,7 @@ require_once __DIR__ . '/../../includes/helpers.php';
 require_once __DIR__ . '/../../includes/csrf.php';
 require_once __DIR__ . '/../../services/inventory_service.php';
 require_once __DIR__ . '/../../services/journal_service.php';
+require_once __DIR__ . '/../../services/notification_service.php';
 
 requireLogin();
 enforcePageAccess('production/material_requisitions');
@@ -17,18 +18,115 @@ enforcePageAccess('production/material_requisitions');
 $db = getDbConnection();
 $user = currentUser();
 
+$canCreateMr = hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'ppic', 'produksi', 'Petugas Produksi']);
+$canIssueMr  = hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'gudang', 'Petugas Gudang']);
+$canCreatePr = hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'gudang', 'Petugas Gudang', 'purchasing', 'pembelian', 'Petugas Pembelian']);
+
 $search = trim($_GET['q'] ?? '');
 $status = trim($_GET['status'] ?? '');
 $pageNo = max(1, (int)($_GET['p'] ?? 1));
 $perPage = 15;
 
-// Handle Actions (Approve, Issue)
+// Handle Actions (Create MR, Issue MR)
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     requireCsrf();
     $action = $_POST['action'] ?? '';
     $mrId   = (int)($_POST['mr_id'] ?? 0);
 
+    if ($action === 'create_mr') {
+        if (!$canCreateMr) {
+            setFlash('error', 'Anda tidak memiliki hak otorisasi untuk mengajukan Permintaan Bahan (MR).');
+            header("Location: index.php?page=production/material_requisitions");
+            exit;
+        }
+        $pdoId = (int)($_POST['production_order_id'] ?? 0);
+        $mrNotes = trim($_POST['notes'] ?? '');
+        try {
+            if ($pdoId <= 0) {
+                throw new Exception('Silakan pilih Perintah Kerja Produksi (SPK) yang valid.');
+            }
+            $stmtPdo = $db->prepare("SELECT pdo.*, i.name AS product_name FROM production_orders pdo JOIN items i ON pdo.product_item_id = i.id WHERE pdo.id = ?");
+            $stmtPdo->execute([$pdoId]);
+            $pdoRow = $stmtPdo->fetch(PDO::FETCH_ASSOC);
+            if (!$pdoRow) {
+                throw new Exception('Data SPK tidak ditemukan.');
+            }
+            if (!in_array($pdoRow['status'], ['approved', 'waiting_material', 'in_progress'], true)) {
+                throw new Exception("SPK {$pdoRow['po_number']} berstatus '{$pdoRow['status']}' dan tidak dapat diajukan MR.");
+            }
+            $stmtPm = $db->prepare("
+                SELECT pm.*, i.unit_id AS item_unit_id
+                FROM production_materials pm
+                JOIN items i ON pm.item_id = i.id
+                WHERE pm.production_order_id = ?
+            ");
+            $stmtPm->execute([$pdoId]);
+            $pmRows = $stmtPm->fetchAll(PDO::FETCH_ASSOC);
+            if (empty($pmRows)) {
+                throw new Exception("SPK {$pdoRow['po_number']} belum memiliki daftar bahan baku. Tambahkan rincian bahan melalui menu Pemakaian Bahan Baku.");
+            }
+
+            $db->beginTransaction();
+            $mrNumber = generateDocNumber('MR', 'material_requisitions', 'requisition_number');
+            $stmtInsMr = $db->prepare("
+                INSERT INTO material_requisitions (requisition_number, production_order_id, warehouse_id, request_date, status, notes, requested_by, created_at, updated_at)
+                VALUES (?, ?, ?, CURDATE(), 'submitted', ?, ?, NOW(), NOW())
+            ");
+            $stmtInsMr->execute([$mrNumber, $pdoId, $pdoRow['warehouse_material_id'] ?: 1, $mrNotes, $user['id']]);
+            $newMrId = (int)$db->lastInsertId();
+
+            $stmtInsMri = $db->prepare("
+                INSERT INTO material_requisition_items (material_requisition_id, item_id, unit_id, qty_requested, qty_issued, notes)
+                VALUES (?, ?, ?, ?, 0, ?)
+            ");
+            foreach ($pmRows as $pm) {
+                $qtyReq = max(0, (float)$pm['qty_planned'] - (float)$pm['qty_actual']);
+                if ($qtyReq <= 0) {
+                    $qtyReq = (float)$pm['qty_planned'];
+                }
+                if ($qtyReq > 0) {
+                    $stmtInsMri->execute([$newMrId, $pm['item_id'], $pm['unit_id'] ?: $pm['item_unit_id'], $qtyReq, $pm['notes'] ?? null]);
+                }
+            }
+
+            if (class_exists('NotificationService')) {
+                NotificationService::create([
+                    'user_id'   => null,
+                    'role_code' => 'gudang',
+                    'title'     => "Permintaan Bahan Baru {$mrNumber}",
+                    'message'   => "Production Manager mengajukan MR {$mrNumber} untuk SPK {$pdoRow['po_number']} ({$pdoRow['product_name']}). Mohon proses pengeluaran bahan.",
+                    'type'      => 'info',
+                    'category'  => 'production',
+                    'link'      => "index.php?page=production/material_requisitions",
+                    'ref_type'  => 'material_requisition',
+                    'ref_id'    => $newMrId,
+                ]);
+            }
+
+            logAudit($user['id'], 'create', 'material_requisitions', $newMrId, null, [
+                'requisition_number' => $mrNumber,
+                'production_order_id' => $pdoId,
+                'status' => 'submitted',
+            ]);
+
+            $db->commit();
+            setFlash('success', "Permintaan Bahan (MR) {$mrNumber} untuk SPK {$pdoRow['po_number']} berhasil diajukan ke Petugas Gudang.");
+            header("Location: index.php?page=production/material_requisitions");
+            exit;
+        } catch (Exception $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            setFlash('error', 'Gagal mengajukan MR: ' . $e->getMessage());
+            header("Location: index.php?page=production/material_requisitions");
+            exit;
+        }
+    }
+
     if ($action === 'issue_materials' && $mrId > 0) {
+        if (!$canIssueMr) {
+            setFlash('error', 'Anda tidak memiliki hak otorisasi untuk mengeluarkan bahan baku dari gudang.');
+            header("Location: index.php?page=production/material_requisitions");
+            exit;
+        }
         $db->beginTransaction();
         try {
             $mr = $db->query("SELECT mr.*, pdo.po_number, pdo.product_item_id, pdo.warehouse_material_id 
@@ -107,6 +205,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $db->prepare("UPDATE production_orders SET status = 'in_progress', actual_start = COALESCE(actual_start, CURDATE()) WHERE id = ? AND status IN ('approved', 'waiting_material')")
                ->execute([$mr['production_order_id']]);
 
+            if (class_exists('NotificationService')) {
+                NotificationService::create([
+                    'user_id'   => $mr['requested_by'] ?: null,
+                    'role_code' => 'ppic',
+                    'title'     => "Bahan Baku MR {$mr['requisition_number']} Dikeluarkan",
+                    'message'   => "Petugas Gudang telah mengeluarkan bahan baku untuk SPK {$mr['po_number']} ({$miNum}). Produksi siap dijalankan.",
+                    'type'      => 'success',
+                    'category'  => 'production',
+                    'link'      => "index.php?page=production/order_detail&id=" . (int)$mr['production_order_id'],
+                    'ref_type'  => 'material_issue',
+                    'ref_id'    => $miId,
+                ]);
+            }
+
             $db->commit();
             setFlash('success', "Bahan Baku untuk MR {$mr['requisition_number']} berhasil dikeluarkan ($miNum) dan dibukukan ke jurnal!");
             header("Location: index.php?page=production/material_requisitions");
@@ -163,6 +275,19 @@ $stmt->bindValue(':per_page', $pagination['per_page'], PDO::PARAM_INT);
 $stmt->execute();
 $requisitions = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
+$eligibleOrdersForMr = [];
+if ($canCreateMr) {
+    $eligibleOrdersForMr = $db->query("
+        SELECT pdo.id, pdo.po_number, pdo.target_qty, pdo.status, i.name AS product_name,
+               (SELECT COUNT(*) FROM production_materials pm WHERE pm.production_order_id = pdo.id) AS mat_count
+        FROM production_orders pdo
+        JOIN items i ON pdo.product_item_id = i.id
+        WHERE pdo.status IN ('approved', 'waiting_material', 'in_progress')
+        ORDER BY pdo.id DESC
+        LIMIT 100
+    ")->fetchAll(PDO::FETCH_ASSOC);
+}
+
 $pageTitle = 'Permintaan Bahan Baku (Material Requisition)';
 $breadcrumbCategory = 'Produksi';
 include __DIR__ . '/../../includes/header.php';
@@ -173,8 +298,18 @@ include __DIR__ . '/../../includes/header.php';
         <h1 class="page-title" style="margin: 0; font-size: 22px; font-weight: 700;">Permintaan Bahan Baku (Material Requisition - MR)</h1>
         <div class="page-subtitle" style="color: #64748b; font-size: 13px; margin-top: 4px;">Siklus Produksi &bull; Dokumen otorisasi pemindahan bahan baku dari Gudang ke Lantai Pabrik Mayora</div>
     </div>
-    <div style="display: flex; gap: 8px;">
-        <a href="index.php?page=production/orders" class="btn btn-primary" style="background: #EE2726; color: #fff; font-weight: 600; padding: 8px 14px; border-radius: 6px; text-decoration: none;">
+    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+        <?php if ($canCreateMr): ?>
+            <button type="button" onclick="openModal('create-mr-modal')" class="btn btn-primary" style="background: #EE2726; color: #fff; font-weight: 600; padding: 8px 14px; border-radius: 6px; border: none; cursor: pointer;">
+                + Ajukan Permintaan Bahan (MR)
+            </button>
+        <?php endif; ?>
+        <?php if ($canCreatePr): ?>
+            <a href="index.php?page=expenditure_procurement/pr_create" class="btn btn-warning" style="font-weight: 600; padding: 8px 14px; border-radius: 6px; text-decoration: none;">
+                + Ajukan PR Stok Kurang
+            </a>
+        <?php endif; ?>
+        <a href="index.php?page=production/orders" class="btn btn-secondary" style="font-weight: 600; padding: 8px 14px; border-radius: 6px; text-decoration: none;">
             Daftar SPK Produksi &rarr;
         </a>
     </div>
@@ -214,13 +349,14 @@ include __DIR__ . '/../../includes/header.php';
                     <th style="padding: 12px 16px;">Tanggal Pengajuan</th>
                     <th style="padding: 12px 16px;">Gudang Sumber</th>
                     <th style="padding: 12px 16px; text-align: center;">Status MR</th>
+                    <th style="padding: 12px 16px;">Penanggung Jawab &amp; Langkah Berikutnya</th>
                     <th style="padding: 12px 16px; text-align: center;">Aksi</th>
                 </tr>
             </thead>
             <tbody>
                 <?php if (empty($requisitions)): ?>
                     <tr>
-                        <td colspan="7" style="text-align: center; padding: 36px 16px; color: #94a3b8;">
+                        <td colspan="8" style="text-align: center; padding: 36px 16px; color: #94a3b8;">
                             Belum ada dokumen Material Requisition (MR).
                         </td>
                     </tr>
@@ -233,11 +369,12 @@ include __DIR__ . '/../../includes/header.php';
                             'issued'    => '<span class="badge" style="background:#dcfce7; color:#15803d; font-size:11px;">✓ Dikeluarkan</span>',
                             'cancelled' => '<span class="badge" style="background:#fee2e2; color:#dc2626; font-size:11px;">Batal</span>',
                         ];
+                        $wfInfo = getWorkflowStepInfo('material_requisition', $m['status']);
                     ?>
                     <tr style="border-bottom: 1px solid #f1f5f9; font-size: 13px;">
                         <td style="padding: 12px 16px;">
                             <strong><?= e($m['requisition_number']) ?></strong><br>
-                            <span style="font-size: 11px; color: #64748b;">Pemohon: <?= e($m['requester_name'] ?: 'PPIC') ?></span>
+                            <span style="font-size: 11px; color: #64748b;">Pemohon: <?= e($m['requester_name'] ?: 'Production Manager') ?></span>
                         </td>
                         <td style="padding: 12px 16px;">
                             <a href="index.php?page=production/order_detail&id=<?= (int)$m['production_order_id'] ?>" style="color: #EE2726; font-weight: 600; text-decoration: none;">
@@ -257,8 +394,12 @@ include __DIR__ . '/../../includes/header.php';
                         <td style="padding: 12px 16px; text-align: center;">
                             <?= $statusBadge[$m['status']] ?? $m['status'] ?>
                         </td>
+                        <td style="padding: 12px 16px; font-size: 12px;">
+                            <div style="font-weight: 700; color: #1e293b;"><?= e($wfInfo['next_role']) ?></div>
+                            <div style="color: #64748b; font-size: 11.5px;"><?= e($wfInfo['next_action']) ?></div>
+                        </td>
                         <td style="padding: 12px 16px; text-align: center;">
-                            <?php if (in_array($m['status'], ['submitted', 'approved']) && hasRole(['admin', 'gudang', 'manager'])): ?>
+                            <?php if (in_array($m['status'], ['submitted', 'approved']) && $canIssueMr): ?>
                             <form method="POST" action="index.php?page=production/material_requisitions" style="margin: 0; display: inline;">
                                 <?= csrfField() ?>
                                 <input type="hidden" name="action" value="issue_materials">
@@ -283,5 +424,41 @@ include __DIR__ . '/../../includes/header.php';
         <?= renderPagination($pagination, 'index.php?page=production/material_requisitions&q=' . urlencode($search) . '&status=' . urlencode($status)) ?>
     </div>
 </div>
+
+<?php if ($canCreateMr): ?>
+<div id="create-mr-modal" class="modal-backdrop">
+    <div class="modal-dialog">
+        <div class="modal-header">
+            <h3 class="modal-title">Ajukan Permintaan Bahan Baku (MR)</h3>
+            <button type="button" class="modal-close" onclick="closeModal('create-mr-modal')">&times;</button>
+        </div>
+        <form method="POST" action="index.php?page=production/material_requisitions">
+            <?= csrfField() ?>
+            <input type="hidden" name="action" value="create_mr">
+            <div class="modal-body">
+                <div class="form-group">
+                    <label class="form-label required">Pilih Perintah Kerja Produksi (SPK)</label>
+                    <select name="production_order_id" class="form-control" required>
+                        <option value="">-- Pilih SPK Aktif --</option>
+                        <?php foreach ($eligibleOrdersForMr as $eo): ?>
+                            <option value="<?= (int)$eo['id'] ?>" <?= (int)$eo['mat_count'] <= 0 ? 'disabled' : '' ?>>
+                                <?= e($eo['po_number']) ?> - <?= e($eo['product_name']) ?> (<?= strtoupper($eo['status']) ?>)<?= (int)$eo['mat_count'] <= 0 ? ' [Belum ada rincian bahan]' : '' ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label class="form-label">Catatan untuk Petugas Gudang</label>
+                    <textarea name="notes" class="form-control" rows="2" placeholder="Contoh: Kebutuhan bahan baku untuk Shift 1..."></textarea>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="closeModal('create-mr-modal')">Batal</button>
+                <button type="submit" class="btn btn-primary">Ajukan MR ke Gudang</button>
+            </div>
+        </form>
+    </div>
+</div>
+<?php endif; ?>
 
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

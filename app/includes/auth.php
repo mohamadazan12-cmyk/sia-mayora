@@ -395,9 +395,10 @@ function enforcePageAccess($page) {
         case 'ppic':
         case 'produksi':
             if ($module === 'production') return true;
+            if ($module === 'expenditure_procurement' && in_array($subpage, ['pr', 'pr_detail'], true)) return true;
             if ($module === 'master_data' && in_array($subpage, ['boms', 'items', 'units', ''])) return true;
             if ($module === 'inventory' && in_array($subpage, ['stock', 'batches', 'traceability', ''])) return true;
-            denyAccess($page, 'Production Manager hanya berwenang mengakses modul Eksekusi Produksi, Data Barang, Saldo Stok, dan Batch Traceability.');
+            denyAccess($page, 'Production Manager hanya berwenang mengakses modul Eksekusi Produksi, Pemantauan PR, Data Barang, Saldo Stok, dan Batch Traceability.');
             break;
 
         case 'penjualan':
@@ -415,11 +416,11 @@ function enforcePageAccess($page) {
 
         case 'gudang':
             if ($module === 'inventory') return true;
-            if ($module === 'expenditure_procurement' && (strpos($subpage, 'gr') === 0 || $subpage === 'returns')) return true;
+            if ($module === 'expenditure_procurement' && (strpos($subpage, 'gr') === 0 || in_array($subpage, ['returns', 'pr', 'pr_create', 'pr_detail'], true))) return true;
             if ($module === 'receiving_sales' && (strpos($subpage, 'delivery_order') === 0 || in_array($subpage, ['sales_orders', 'sales_order_detail', 'returns'], true))) return true;
             if ($module === 'production' && in_array($subpage, ['material_requisitions', 'material_issues', 'order_detail', 'orders', ''])) return true;
             if ($module === 'master_data' && in_array($subpage, ['warehouses', 'items', 'units', ''])) return true;
-            denyAccess($page, 'Petugas Gudang hanya berwenang mengakses modul Persediaan, Gudang, Penerimaan GR, Material Requisition, Pengiriman DO, dan Penerimaan Retur.');
+            denyAccess($page, 'Petugas Gudang hanya berwenang mengakses modul Persediaan, Gudang, Penerimaan GR, Pengajuan PR Stok Kurang, Material Requisition, Pengiriman DO, dan Penerimaan Retur.');
             break;
 
         case 'qc':

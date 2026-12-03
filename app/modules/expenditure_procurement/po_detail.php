@@ -60,6 +60,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ApprovalService::approve('purchase_order', $poId, $po['po_number'], $user['id'], 'PO disetujui & diterbitkan resmi.', $db);
             logAudit($user['id'], 'approve', 'purchase_orders', $poId, ['status' => 'draft'], ['status' => 'approved']);
 
+            require_once __DIR__ . '/../../services/notification_service.php';
+            if (class_exists('NotificationService')) {
+                NotificationService::create([
+                    'user_id'   => null,
+                    'role_code' => 'gudang',
+                    'title'     => "PO Resmi Terbit: {$po['po_number']}",
+                    'message'   => "Purchase Order {$po['po_number']} telah diterbitkan ke pemasok. Silakan pantau dan catat Penerimaan Barang (GR) saat barang tiba.",
+                    'type'      => 'info',
+                    'category'  => 'procurement',
+                    'link'      => "index.php?page=expenditure_procurement/gr_create&po_id={$poId}",
+                    'ref_type'  => 'purchase_order',
+                    'ref_id'    => $poId,
+                ]);
+            }
+
             $db->commit();
             setFlash('success', "Pesanan Pembelian {$po['po_number']} berhasil disetujui dan diterbitkan secara resmi.");
             header("Location: index.php?page=expenditure_procurement/po_detail&id={$poId}");
@@ -217,6 +232,8 @@ include __DIR__ . '/../../includes/header.php';
         <?php endif; ?>
     </div>
 </div>
+
+<?= renderWorkflowBanner('purchase_order', $po['status']) ?>
 
 <div class="detail-grid">
     <div class="detail-item">

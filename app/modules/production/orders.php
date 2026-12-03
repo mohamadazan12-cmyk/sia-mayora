@@ -76,9 +76,11 @@ include __DIR__ . '/../../includes/header.php';
         <div class="page-subtitle">Siklus Produksi &bull; Eksekusi Production Manager, Pemakaian Bahan, Kesiapan Mesin, dan Kontrol Mutu</div>
     </div>
     <div class="page-actions">
-        <a href="index.php?page=production/order_create" class="btn btn-primary">
-            + Buat Perintah Produksi Baru
-        </a>
+        <?php if (hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'ppic', 'produksi', 'Petugas Produksi'])): ?>
+            <a href="index.php?page=production/order_create" class="btn btn-primary">
+                + Buat Perintah Produksi Baru
+            </a>
+        <?php endif; ?>
     </div>
 </div>
 
@@ -158,7 +160,7 @@ include __DIR__ . '/../../includes/header.php';
                                 <a href="index.php?page=production/order_detail&id=<?= $ord['id'] ?>" class="btn btn-sm btn-secondary">
                                     Detail
                                 </a>
-                                <?php if (in_array($ord['status'], ['draft', 'pending_approval'])): ?>
+                                <?php if (in_array($ord['status'], ['draft', 'pending_approval']) && hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'ppic', 'produksi', 'Petugas Produksi'])): ?>
                                     <a href="index.php?page=production/order_create&id=<?= $ord['id'] ?>" class="btn btn-sm btn-primary">
                                         Edit
                                     </a>

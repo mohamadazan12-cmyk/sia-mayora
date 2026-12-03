@@ -6,6 +6,8 @@
 
 $db = getDbConnection();
 $user = currentUser();
+require_once __DIR__ . '/../../services/notification_service.php';
+requireRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'gudang', 'Petugas Gudang', 'purchasing', 'pembelian', 'Petugas Pembelian']);
 
 $editId = (int)($_GET['id'] ?? ($_POST['pr_id'] ?? 0));
 $editPr = null;
@@ -161,6 +163,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 if ($status === 'pending_approval') {
                     ApprovalService::submit('purchase_requisition', $prId, $prNumber, 'Pengajuan ulang PR yang diperbarui', $db);
+                    if (class_exists('NotificationService')) {
+                        NotificationService::create([
+                            'user_id'   => null,
+                            'role_code' => 'manager',
+                            'title'     => "Persetujuan PR {$prNumber}",
+                            'message'   => "{$user['full_name']} mengajukan ulang PR {$prNumber} untuk persetujuan Manajer.",
+                            'type'      => 'warning',
+                            'category'  => 'procurement',
+                            'link'      => "index.php?page=expenditure_procurement/pr_detail&id={$prId}",
+                            'ref_type'  => 'purchase_requisition',
+                            'ref_id'    => $prId,
+                        ]);
+                    }
                 }
 
                 logAudit($user['id'], 'update', 'purchase_requisitions', $prId, $editPr, [
@@ -220,6 +235,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 // Record workflow approval submission
                 if ($status === 'pending_approval') {
                     ApprovalService::submit('purchase_requisition', $prId, $prNumber, 'Pengajuan PR baru', $db);
+                    if (class_exists('NotificationService')) {
+                        NotificationService::create([
+                            'user_id'   => null,
+                            'role_code' => 'manager',
+                            'title'     => "Persetujuan PR {$prNumber}",
+                            'message'   => "{$user['full_name']} mengajukan PR {$prNumber} untuk persetujuan Manajer.",
+                            'type'      => 'warning',
+                            'category'  => 'procurement',
+                            'link'      => "index.php?page=expenditure_procurement/pr_detail&id={$prId}",
+                            'ref_type'  => 'purchase_requisition',
+                            'ref_id'    => $prId,
+                        ]);
+                    }
                 }
 
                 logAudit($user['id'], 'create', 'purchase_requisitions', $prId, null, [

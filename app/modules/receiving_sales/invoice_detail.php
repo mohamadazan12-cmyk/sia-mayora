@@ -234,7 +234,7 @@ include __DIR__ . '/../../includes/header.php';
             <button onclick="window.print()" class="btn btn-secondary">
                 🖨️ Cetak Faktur Penjualan
             </button>
-            <?php if ((float)$invoice['balance'] > 0 && $invoice['status'] !== 'cancelled'): ?>
+            <?php if ((float)$invoice['balance'] > 0 && $invoice['status'] !== 'cancelled' && hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'finance', 'Finance/Treasury'])): ?>
                 <a href="index.php?page=receiving_sales/receipt_create&customer_id=<?= $invoice['customer_id'] ?>&invoice_id=<?= $invId ?>" class="btn btn-primary">
                     💰 Catat Penerimaan Kas / Pelunasan
                 </a>

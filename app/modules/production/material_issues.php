@@ -103,12 +103,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['mark_waiting_material
         if (class_exists('NotificationService')) {
             NotificationService::create([
                 'user_id'   => null,
-                'role_code' => 'purchasing',
+                'role_code' => 'gudang',
                 'title'     => "Kekurangan Bahan Baku SPK {$selectedPdo['po_number']}",
-                'message'   => "SPK {$selectedPdo['po_number']} ({$selectedPdo['product_name']}) berstatus Menunggu Bahan. Mohon proses pengadaan (PR/PO).",
+                'message'   => "SPK {$selectedPdo['po_number']} ({$selectedPdo['product_name']}) berstatus Menunggu Bahan. Mohon periksa stok dan ajukan PR ke Pengadaan jika diperlukan.",
                 'type'      => 'warning',
                 'category'  => 'production',
                 'link'      => "index.php?page=expenditure_procurement/pr_create",
+                'ref_type'  => 'production_order_shortage',
+                'ref_id'    => $selectedPdo['id'],
+            ]);
+            NotificationService::create([
+                'user_id'   => null,
+                'role_code' => 'purchasing',
+                'title'     => "Kekurangan Bahan Baku SPK {$selectedPdo['po_number']}",
+                'message'   => "SPK {$selectedPdo['po_number']} ({$selectedPdo['product_name']}) berstatus Menunggu Bahan. Mohon pantau pengajuan PR/PO.",
+                'type'      => 'warning',
+                'category'  => 'production',
+                'link'      => "index.php?page=expenditure_procurement/pr",
                 'ref_type'  => 'production_order_shortage',
                 'ref_id'    => $selectedPdo['id'],
             ]);
@@ -643,9 +654,11 @@ include __DIR__ . '/../../includes/header.php';
                     </ul>
                 </div>
                 <div style="display: flex; gap: 8px; align-items: center;">
-                    <a href="index.php?page=expenditure_procurement/pr_create" class="btn btn-sm btn-primary" style="background: #d97706; border-color: #d97706; font-weight: 700;">
-                        + Ajukan Pembelian (PR)
-                    </a>
+                    <?php if (hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'gudang', 'Petugas Gudang', 'purchasing', 'pembelian', 'Petugas Pembelian'])): ?>
+                        <a href="index.php?page=expenditure_procurement/pr_create" class="btn btn-sm btn-primary" style="background: #d97706; border-color: #d97706; font-weight: 700;">
+                            + Ajukan Pembelian (PR)
+                        </a>
+                    <?php endif; ?>
                     <?php if ($selectedPdo['status'] === 'approved'): ?>
                         <form action="index.php?page=production/material_issues&tab=issue&pdo_id=<?= $selectedPdo['id'] ?>" method="POST" style="margin: 0;">
                             <?= csrfField() ?>
@@ -772,7 +785,9 @@ include __DIR__ . '/../../includes/header.php';
                     <?php if (empty($plannedMaterials)): ?>
                         <div style="margin-top: 10px; display: flex; justify-content: space-between; align-items: center;">
                             <button type="button" class="btn btn-sm btn-secondary" onclick="addMiDynamicRow()">+ Tambah Baris Bahan Baku</button>
-                            <a href="index.php?page=expenditure_procurement/pr_create" class="btn btn-sm btn-outline-primary" style="font-weight: 600;">Stok Kurang? Ajukan PR ke Pengadaan &rarr;</a>
+                            <?php if (hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'gudang', 'Petugas Gudang', 'purchasing', 'pembelian', 'Petugas Pembelian'])): ?>
+                                <a href="index.php?page=expenditure_procurement/pr_create" class="btn btn-sm btn-outline-primary" style="font-weight: 600;">Stok Kurang? Ajukan PR ke Pengadaan &rarr;</a>
+                            <?php endif; ?>
                         </div>
                         <script>
                         function updateMiRowStock(sel) {

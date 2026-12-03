@@ -231,7 +231,7 @@ include __DIR__ . '/../../includes/header.php';
             </form>
         <?php endif; ?>
 
-        <?php if (in_array($so['status'], ['approved', 'picking', 'packed'])): ?>
+        <?php if (in_array($so['status'], ['approved', 'picking', 'packed']) && hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'gudang', 'Petugas Gudang'])): ?>
             <a href="index.php?page=receiving_sales/delivery_order_create&so_id=<?= $so['id'] ?>" class="btn btn-primary">
                 🚚 Siapkan Pengiriman & Surat Jalan (DO)
             </a>
@@ -244,6 +244,8 @@ include __DIR__ . '/../../includes/header.php';
         <?php endif; ?>
     </div>
 </div>
+
+<?= renderWorkflowBanner('sales_order', $so['status']) ?>
 
 <div class="detail-grid">
     <div class="detail-item">

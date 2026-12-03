@@ -375,7 +375,7 @@ include __DIR__ . '/../../includes/header.php';
             <button onclick="window.print()" class="btn btn-secondary">
                 🖨️ Cetak Surat Jalan
             </button>
-            <?php if (in_array($do['status'], ['shipped', 'delivered']) && !$existingInvoice): ?>
+            <?php if (in_array($do['status'], ['shipped', 'delivered']) && !$existingInvoice && hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'finance', 'Finance/Treasury'])): ?>
                 <a href="index.php?page=receiving_sales/invoice_create&do_id=<?= $do['id'] ?>" class="btn btn-primary">
                     + Terbitkan Faktur Penjualan
                 </a>

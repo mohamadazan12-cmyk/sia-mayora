@@ -525,32 +525,40 @@ include __DIR__ . '/../../includes/header.php';
     </div>
     <div class="page-actions" style="display:flex; gap:8px; flex-wrap:wrap;">
         <a href="index.php?page=production/orders" class="btn btn-secondary">&laquo; Kembali</a>
-        <a href="index.php?page=production/material_issues&tab=issue&pdo_id=<?= $pdo['id'] ?>" class="btn btn-secondary" style="font-weight: 600;">
-            📦 Pengeluaran Bahan
-        </a>
-        <a href="index.php?page=production/outputs&tab=input&pdo_id=<?= $pdo['id'] ?>" class="btn btn-secondary" style="font-weight: 600;">
-            🏭 Input Realisasi
-        </a>
-        <a href="index.php?page=production/hpp_summary&id=<?= $pdo['id'] ?>" class="btn btn-secondary" style="font-weight: 600;">
-            📊 HPP &amp; Verifikasi
-        </a>
-        <?php if (in_array($pdo['status'], ['draft', 'pending_approval'])): ?>
+        <?php if (hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'ppic', 'produksi', 'Petugas Produksi', 'gudang', 'Petugas Gudang'])): ?>
+            <a href="index.php?page=production/material_issues&tab=issue&pdo_id=<?= $pdo['id'] ?>" class="btn btn-secondary" style="font-weight: 600;">
+                📦 Pengeluaran Bahan
+            </a>
+        <?php endif; ?>
+        <?php if (hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'ppic', 'produksi', 'Petugas Produksi', 'qc', 'Petugas QC'])): ?>
+            <a href="index.php?page=production/outputs&tab=input&pdo_id=<?= $pdo['id'] ?>" class="btn btn-secondary" style="font-weight: 600;">
+                🏭 Input Realisasi
+            </a>
+        <?php endif; ?>
+        <?php if (hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'ppic', 'produksi', 'Petugas Produksi', 'finance', 'Finance/Treasury'])): ?>
+            <a href="index.php?page=production/hpp_summary&id=<?= $pdo['id'] ?>" class="btn btn-secondary" style="font-weight: 600;">
+                📊 HPP &amp; Verifikasi
+            </a>
+        <?php endif; ?>
+        <?php if (in_array($pdo['status'], ['draft', 'pending_approval']) && hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'ppic', 'produksi', 'Petugas Produksi'])): ?>
             <a href="index.php?page=production/order_create&id=<?= $pdo['id'] ?>" class="btn btn-primary">
                 ✏️ Edit SPK
             </a>
         <?php endif; ?>
-        <?php if (!in_array($pdo['status'], ['completed', 'cancelled'])): ?>
+        <?php if (!in_array($pdo['status'], ['completed', 'cancelled']) && hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'ppic', 'produksi', 'Petugas Produksi'])): ?>
             <button type="button" class="btn btn-danger" onclick="document.getElementById('modalCancelPdo').style.display='flex'">
                 🚫 Batalkan SPK
             </button>
         <?php endif; ?>
-        <?php if ($pdo['status'] === 'draft'): ?>
+        <?php if ($pdo['status'] === 'draft' && hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'ppic', 'produksi', 'Petugas Produksi'])): ?>
             <button type="button" class="btn btn-outline-danger" onclick="document.getElementById('modalDeletePdo').style.display='flex'">
                 🗑️ Hapus Draf
             </button>
         <?php endif; ?>
     </div>
 </div>
+
+<?= renderWorkflowBanner('production_order', $pdo['status']) ?>
 
 <div class="detail-grid">
     <div class="detail-item">
