@@ -232,24 +232,33 @@ include __DIR__ . '/../../includes/header.php';
                             <td><?= e($p['creator_name']) ?></td>
                             <td class="text-center"><?= getStatusBadge($p['status']) ?></td>
                             <td class="text-center" style="white-space: nowrap;">
-                                <button type="button" class="btn btn-sm btn-secondary" 
-                                        onclick="showPaymentDetail(<?= htmlspecialchars(json_encode([
-                                            'number' => $p['payment_number'],
-                                            'date' => formatDate($p['payment_date']),
-                                            'supplier' => $p['supplier_name'] . ' (' . $p['supplier_code'] . ')',
-                                            'method' => ucfirst($p['payment_method']) . ' - ' . $p['bank_name'],
-                                            'bank_ref' => $p['bank_ref'] ?: '-',
-                                            'amount' => formatRupiah($p['amount']),
-                                            'invoices' => $p['invoice_allocations'] ?: '-',
-                                            'creator' => $p['creator_name'] ?: '-',
-                                            'status' => $p['status'],
-                                            'notes' => $p['notes'] ?: '-'
-                                        ]), ENT_QUOTES, 'UTF-8') ?>)">
+                                <?php
+                                $detailPayload = json_encode([
+                                    'number' => (string)$p['payment_number'],
+                                    'date' => formatDate($p['payment_date']),
+                                    'supplier' => $p['supplier_name'] . ' (' . $p['supplier_code'] . ')',
+                                    'method' => ucfirst((string)$p['payment_method']) . ' - ' . $p['bank_name'],
+                                    'bank_ref' => $p['bank_ref'] ?: '-',
+                                    'amount' => formatRupiah($p['amount']),
+                                    'invoices' => $p['invoice_allocations'] ?: '-',
+                                    'creator' => $p['creator_name'] ?: '-',
+                                    'status' => (string)$p['status'],
+                                    'notes' => $p['notes'] ?: '-'
+                                ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+                                if ($detailPayload === false) {
+                                    $detailPayload = '{}';
+                                }
+                                ?>
+                                <button type="button"
+                                        class="btn btn-sm btn-secondary btn-payment-detail"
+                                        data-payment="<?= htmlspecialchars($detailPayload, ENT_QUOTES, 'UTF-8') ?>">
                                     Detail
                                 </button>
                                 <?php if ($p['status'] !== 'cancelled'): ?>
-                                    <button type="button" class="btn btn-sm btn-danger" 
-                                            onclick="openVoidModal(<?= $p['id'] ?>, '<?= e($p['payment_number']) ?>')">
+                                    <button type="button"
+                                            class="btn btn-sm btn-danger btn-payment-void"
+                                            data-payment-id="<?= (int)$p['id'] ?>"
+                                            data-payment-number="<?= e($p['payment_number']) ?>">
                                         Void
                                     </button>
                                 <?php endif; ?>
@@ -266,7 +275,7 @@ include __DIR__ . '/../../includes/header.php';
 </div>
 
 <!-- Modal Detail Pembayaran -->
-<div id="payment-detail-modal" class="modal-overlay">
+<div id="payment-detail-modal" class="modal-backdrop">
     <div class="modal-dialog">
         <div class="modal-header">
             <h3 class="modal-title" id="pdm-title">Detail Pembayaran Pemasok</h3>
@@ -323,7 +332,7 @@ include __DIR__ . '/../../includes/header.php';
 </div>
 
 <!-- Modal Void / Batalkan Pembayaran -->
-<div id="void-payment-modal" class="modal-overlay">
+<div id="void-payment-modal" class="modal-backdrop">
     <div class="modal-dialog">
         <div class="modal-header">
             <h3 class="modal-title">Void / Batalkan Pembayaran: <span id="vpm-number"></span></h3>
@@ -352,25 +361,58 @@ include __DIR__ . '/../../includes/header.php';
 
 <script>
 function showPaymentDetail(data) {
-    document.getElementById('pdm-title').textContent = 'Detail Pembayaran: ' + data.number;
-    document.getElementById('pdm-number').textContent = data.number;
-    document.getElementById('pdm-date').textContent = data.date;
-    document.getElementById('pdm-supplier').textContent = data.supplier;
-    document.getElementById('pdm-amount').textContent = data.amount;
-    document.getElementById('pdm-method').textContent = data.method;
-    document.getElementById('pdm-ref').textContent = data.bank_ref;
-    document.getElementById('pdm-creator').textContent = data.creator;
-    document.getElementById('pdm-status').innerHTML = '<span class="badge badge-' + (data.status === 'posted' ? 'success' : 'danger') + '">' + data.status + '</span>';
-    document.getElementById('pdm-invoices').textContent = data.invoices;
-    document.getElementById('pdm-notes').textContent = data.notes;
+    if (!data || typeof data !== 'object') return;
+    document.getElementById('pdm-title').textContent = 'Detail Pembayaran: ' + (data.number || '-');
+    document.getElementById('pdm-number').textContent = data.number || '-';
+    document.getElementById('pdm-date').textContent = data.date || '-';
+    document.getElementById('pdm-supplier').textContent = data.supplier || '-';
+    document.getElementById('pdm-amount').textContent = data.amount || '-';
+    document.getElementById('pdm-method').textContent = data.method || '-';
+    document.getElementById('pdm-ref').textContent = data.bank_ref || '-';
+    document.getElementById('pdm-creator').textContent = data.creator || '-';
+
+    var statusContainer = document.getElementById('pdm-status');
+    statusContainer.textContent = '';
+    var badge = document.createElement('span');
+    badge.className = 'badge badge-' + (data.status === 'posted' ? 'success' : 'danger');
+    badge.textContent = data.status || '-';
+    statusContainer.appendChild(badge);
+
+    document.getElementById('pdm-invoices').textContent = data.invoices || '-';
+    document.getElementById('pdm-notes').textContent = data.notes || '-';
     openModal('payment-detail-modal');
 }
 
 function openVoidModal(id, number) {
-    document.getElementById('vpm-id').value = id;
-    document.getElementById('vpm-number').textContent = number;
+    document.getElementById('vpm-id').value = id || '';
+    document.getElementById('vpm-number').textContent = number || '';
     openModal('void-payment-modal');
 }
+
+document.addEventListener('DOMContentLoaded', function () {
+    document.querySelectorAll('.btn-payment-detail').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            try {
+                var payload = JSON.parse(btn.getAttribute('data-payment') || '{}');
+                showPaymentDetail(payload);
+            } catch (err) {
+                console.error('Gagal membaca detail pembayaran:', err);
+            }
+        });
+    });
+
+    document.querySelectorAll('.btn-payment-void').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            var id = btn.getAttribute('data-payment-id');
+            var number = btn.getAttribute('data-payment-number');
+            openVoidModal(id, number);
+        });
+    });
+});
 </script>
 
 <?php include __DIR__ . '/../../includes/footer.php'; ?>
