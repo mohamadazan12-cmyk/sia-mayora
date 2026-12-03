@@ -77,7 +77,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             header("Location: index.php?page=production/order_detail&id={$pdoId}");
             exit;
         } elseif ($action === 'start_production' && in_array($pdo['status'], ['approved', 'waiting_material'])) {
-            $upd = $db->prepare("UPDATE production_orders SET status = 'in_progress', actual_start = CURDATE(), updated_at = NOW(), updated_by = :uid WHERE id = :id");
+            $stmtChkMi = $db->prepare("SELECT COUNT(*) FROM material_issues WHERE production_order_id = :id AND status = 'issued'");
+            $stmtChkMi->execute([':id' => $pdoId]);
+            if ((int)$stmtChkMi->fetchColumn() <= 0) {
+                throw new Exception("Tidak dapat memulai produksi: Bahan baku untuk SPK {$pdo['po_number']} belum dikeluarkan dari gudang. Silakan proses Pengeluaran Bahan (Material Issue) terlebih dahulu.");
+            }
+            $upd = $db->prepare("UPDATE production_orders SET status = 'in_progress', actual_start = COALESCE(actual_start, CURDATE()), updated_at = NOW(), updated_by = :uid WHERE id = :id");
             $upd->execute([':uid' => $user['id'], ':id' => $pdoId]);
             logAudit($user['id'], 'start', 'production_orders', $pdoId, null, 'Memulai proses produksi di lantai pabrik');
             setFlash('success', 'Status produksi diperbarui menjadi: Sedang Berjalan (In Progress).');
@@ -178,6 +183,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
             setFlash('success', "Pemeriksaan QC {$inspNum} berhasil dicatat dengan hasil: " . strtoupper($result) . ".");
         } elseif ($action === 'record_output') {
+            if (!in_array($pdo['status'], ['in_progress', 'rework', 'waiting_qc'], true)) {
+                throw new Exception("SPK {$pdo['po_number']} berstatus '{$pdo['status']}' dan belum siap untuk pencatatan realisasi produksi.");
+            }
+            $stmtChkMiOut = $db->prepare("SELECT COUNT(*) FROM material_issues WHERE production_order_id = :id AND status = 'issued'");
+            $stmtChkMiOut->execute([':id' => $pdoId]);
+            if ((int)$stmtChkMiOut->fetchColumn() <= 0) {
+                throw new Exception("Tidak dapat mencatat realisasi produksi: Belum ada pengeluaran bahan baku (Material Issue) yang diproses untuk SPK {$pdo['po_number']}.");
+            }
             // Finished Goods Output & Scrap
             $qtyGood   = parseDecimal($_POST['qty_good'] ?? 0);
             $qtyScrap  = parseDecimal($_POST['qty_scrap'] ?? 0);
@@ -647,19 +660,35 @@ include __DIR__ . '/../../includes/header.php';
                 </tr>
             </thead>
             <tbody>
-                <?php foreach ($materialList as $idx => $m): ?>
+                <?php if (empty($materialList)): ?>
                     <tr>
-                        <td><?= $idx + 1 ?></td>
-                        <td><code><?= e($m['item_code']) ?></code></td>
-                        <td><strong><?= e($m['item_name']) ?></strong></td>
-                        <td class="text-right"><?= formatNumber($m['qty_planned'], 4) ?></td>
-                        <td class="text-right" style="font-weight: 600; color: var(--primary);">
-                            <?= formatNumber($m['qty_actual'] > 0 ? $m['qty_actual'] : $m['qty_planned'], 4) ?>
+                        <td colspan="7" class="text-center" style="padding: 20px; color: #64748b;">
+                            Belum ada rincian bahan baku pada SPK ini.
+                            <?php if (!in_array($pdo['status'], ['completed', 'cancelled'], true)): ?>
+                                <a href="index.php?page=production/material_issues&tab=issue&pdo_id=<?= $pdoId ?>" style="color: #EE2726; font-weight: 700; margin-left: 6px;">
+                                    Tambahkan &amp; Proses Pengeluaran Bahan &rarr;
+                                </a>
+                            <?php endif; ?>
                         </td>
-                        <td><?= e($m['unit_name']) ?></td>
-                        <td><?= e($m['notes'] ?: '-') ?></td>
                     </tr>
-                <?php endforeach; ?>
+                <?php else: ?>
+                    <?php foreach ($materialList as $idx => $m): ?>
+                        <tr>
+                            <td><?= $idx + 1 ?></td>
+                            <td><code><?= e($m['item_code']) ?></code></td>
+                            <td><strong><?= e($m['item_name']) ?></strong></td>
+                            <td class="text-right"><?= formatNumber($m['qty_planned'], 4) ?></td>
+                            <td class="text-right" style="font-weight: 600; color: <?= (float)$m['qty_actual'] > 0 ? 'var(--primary)' : '#94a3b8' ?>;">
+                                <?= formatNumber($m['qty_actual'], 4) ?>
+                                <?php if ((float)$m['qty_actual'] <= 0): ?>
+                                    <div style="font-size: 10.5px; font-weight: 500;">(Belum dikeluarkan)</div>
+                                <?php endif; ?>
+                            </td>
+                            <td><?= e($m['unit_name']) ?></td>
+                            <td><?= e($m['notes'] ?: '-') ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                <?php endif; ?>
             </tbody>
         </table>
     </div>

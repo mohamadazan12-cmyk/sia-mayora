@@ -212,9 +212,10 @@ if ($isDetailMode) {
     if ($activePdo) {
         $pageTitle = 'Verifikasi Biaya Produksi - ' . $activePdo['po_number'];
 
-        // Ambil material actual vs planned
+        // Ambil rencana material (production_materials) dan realisasi pengeluaran aktual (material_issue_items)
         $stmtM = $db->prepare("
-            SELECT pm.*, i.name AS item_name, i.code AS item_code, i.cost_price, u.name AS unit_name
+            SELECT pm.item_id, pm.qty_planned, pm.qty_actual AS pm_qty_actual,
+                   i.name AS item_name, i.code AS item_code, COALESCE(i.cost_price, 0) AS cost_price, u.name AS unit_name
             FROM production_materials pm
             JOIN items i ON pm.item_id = i.id
             LEFT JOIN units u ON pm.unit_id = u.id
@@ -222,7 +223,79 @@ if ($isDetailMode) {
             ORDER BY pm.id ASC
         ");
         $stmtM->execute([':id' => $selectedPdoId]);
-        $materials = $stmtM->fetchAll();
+        $plannedList = $stmtM->fetchAll(PDO::FETCH_ASSOC);
+
+        $stmtIssItems = $db->prepare("
+            SELECT mii.item_id, SUM(mii.qty) AS qty_issued,
+                   i.name AS item_name, i.code AS item_code, COALESCE(i.cost_price, 0) AS cost_price, u.name AS unit_name
+            FROM material_issue_items mii
+            JOIN material_issues mi ON mii.material_issue_id = mi.id
+            JOIN items i ON mii.item_id = i.id
+            LEFT JOIN units u ON i.unit_id = u.id
+            WHERE mi.production_order_id = :id AND mi.status != 'cancelled'
+            GROUP BY mii.item_id, i.name, i.code, i.cost_price, u.name
+            ORDER BY MIN(mii.id) ASC
+        ");
+        $stmtIssItems->execute([':id' => $selectedPdoId]);
+        $issuedList = $stmtIssItems->fetchAll(PDO::FETCH_ASSOC);
+
+        $issuedByItem = [];
+        foreach ($issuedList as $issRow) {
+            $issuedByItem[(int)$issRow['item_id']] = $issRow;
+        }
+
+        $bblRows = [];
+        $seenItemIds = [];
+        foreach ($plannedList as $pmRow) {
+            $iid = (int)$pmRow['item_id'];
+            $seenItemIds[$iid] = true;
+            $qtyAct = isset($issuedByItem[$iid]) ? (float)$issuedByItem[$iid]['qty_issued'] : (float)$pmRow['pm_qty_actual'];
+            $price  = (float)$pmRow['cost_price'];
+            $bblRows[] = [
+                'item_code'   => $pmRow['item_code'],
+                'item_name'   => $pmRow['item_name'],
+                'unit_name'   => $pmRow['unit_name'],
+                'qty_planned' => (float)$pmRow['qty_planned'],
+                'qty_actual'  => $qtyAct,
+                'cost_price'  => $price,
+                'line_cost'   => round($qtyAct * $price, 2),
+            ];
+        }
+        foreach ($issuedList as $issRow) {
+            $iid = (int)$issRow['item_id'];
+            if (!isset($seenItemIds[$iid])) {
+                $qtyAct = (float)$issRow['qty_issued'];
+                $price  = (float)$issRow['cost_price'];
+                $bblRows[] = [
+                    'item_code'   => $issRow['item_code'],
+                    'item_name'   => $issRow['item_name'],
+                    'unit_name'   => $issRow['unit_name'],
+                    'qty_planned' => $qtyAct,
+                    'qty_actual'  => $qtyAct,
+                    'cost_price'  => $price,
+                    'line_cost'   => round($qtyAct * $price, 2),
+                ];
+            }
+        }
+        $materials = $bblRows;
+
+        // Ambil rincian aktual BTKL dan BOP dari production_costs
+        $stmtCostRows = $db->prepare("
+            SELECT cost_type, description, amount, notes, created_at
+            FROM production_costs
+            WHERE production_order_id = :id
+            ORDER BY id ASC
+        ");
+        $stmtCostRows->execute([':id' => $selectedPdoId]);
+        $btklRows = [];
+        $bopRows  = [];
+        foreach ($stmtCostRows->fetchAll(PDO::FETCH_ASSOC) as $cRow) {
+            if ($cRow['cost_type'] === 'labor') {
+                $btklRows[] = $cRow;
+            } elseif ($cRow['cost_type'] === 'overhead') {
+                $bopRows[] = $cRow;
+            }
+        }
 
         // Hitung menit mesin
         $stmtMm = $db->prepare("SELECT COALESCE(SUM(duration_minutes), 0) FROM machine_logs WHERE production_order_id = :id");
@@ -253,8 +326,10 @@ if ($isDetailMode) {
         $detailBbl  = max($actualBbl, $pcMap['material']);
         $detailBtkl = $pcMap['labor'];
         $detailBop  = $pcMap['overhead'];
+        $isHistoricalEstimate = false;
         if ($detailBbl <= 0 && $detailBtkl <= 0 && $detailBop <= 0 && (float)$activePdo['cost_price'] > 0) {
-            $detailBbl = $qtyBasis * (float)$activePdo['cost_price'];
+            $detailBbl = round($qtyBasis * (float)$activePdo['cost_price'], 2);
+            $isHistoricalEstimate = true;
         }
         $detailTotalCost   = $detailBbl + $detailBtkl + $detailBop;
         $detailCostPerUnit = $qtyBasis > 0 ? ($detailTotalCost / $qtyBasis) : 0;
@@ -649,36 +724,55 @@ include __DIR__ . '/../../includes/header.php';
                     </tr>
                 </thead>
                 <tbody>
-                    <?php 
-                    $sumBbl = 0.0;
-                    foreach ($materials as $m): 
-                        $price = (float)($m['cost_price'] > 0 ? $m['cost_price'] : 15000);
-                        $used = (float)($m['qty_actual'] > 0 ? $m['qty_actual'] : $m['qty_planned']);
-                        $lineCost = $used * $price;
-                        $sumBbl += $lineCost;
-                        $var = (float)$m['qty_planned'] > 0 ? round((($used - (float)$m['qty_planned']) / (float)$m['qty_planned']) * 100, 1) : 0;
-                    ?>
+                    <?php if (!empty($materials)): ?>
+                        <?php foreach ($materials as $m): 
+                            $price    = (float)$m['cost_price'];
+                            $used     = (float)$m['qty_actual'];
+                            $lineCost = (float)$m['line_cost'];
+                            $var = (float)$m['qty_planned'] > 0 ? round((($used - (float)$m['qty_planned']) / (float)$m['qty_planned']) * 100, 1) : 0;
+                        ?>
+                            <tr>
+                                <td style="padding: 10px 14px;">
+                                    <strong><?= e($m['item_name']) ?></strong>
+                                    <div style="font-size: 11px; color: #64748b;"><?= e($m['item_code']) ?></div>
+                                </td>
+                                <td class="text-right" style="padding: 10px 14px;"><?= number_format($m['qty_planned'], 2) ?> <?= e($m['unit_name']) ?></td>
+                                <td class="text-right" style="padding: 10px 14px; font-weight: 700;"><?= number_format($used, 2) ?> <?= e($m['unit_name']) ?></td>
+                                <td class="text-right" style="padding: 10px 14px;">Rp <?= number_format($price, 0, ',', '.') ?></td>
+                                <td class="text-right" style="padding: 10px 14px; font-weight: 700;">Rp <?= number_format($lineCost, 0, ',', '.') ?></td>
+                                <td class="text-center" style="padding: 10px 14px;">
+                                    <span class="badge" style="background: <?= $var <= 0 ? '#dcfce7' : '#fee2e2' ?>; color: <?= $var <= 0 ? '#15803d' : '#b91c1c' ?>; font-size: 11px; font-weight: 700; padding: 2px 6px;">
+                                        <?= $var > 0 ? "+{$var}%" : "{$var}%" ?>
+                                    </span>
+                                </td>
+                            </tr>
+                        <?php endforeach; ?>
+                    <?php elseif ($isHistoricalEstimate): ?>
                         <tr>
                             <td style="padding: 10px 14px;">
-                                <strong><?= e($m['item_name']) ?></strong>
-                                <div style="font-size: 11px; color: #64748b;"><?= e($m['item_code']) ?></div>
+                                <strong>Estimasi Historis Bahan Baku Langsung</strong>
+                                <div style="font-size: 11px; color: #b45309;">Menggunakan harga pokok standar produk (belum ada rincian Material Issue aktual)</div>
                             </td>
-                            <td class="text-right" style="padding: 10px 14px;"><?= number_format($m['qty_planned'], 2) ?> <?= e($m['unit_name']) ?></td>
-                            <td class="text-right" style="padding: 10px 14px; font-weight: 700;"><?= number_format($used, 2) ?> <?= e($m['unit_name']) ?></td>
-                            <td class="text-right" style="padding: 10px 14px;">Rp <?= number_format($price, 0, ',', '.') ?></td>
-                            <td class="text-right" style="padding: 10px 14px; font-weight: 700;">Rp <?= number_format($lineCost, 0, ',', '.') ?></td>
+                            <td class="text-right" style="padding: 10px 14px;"><?= number_format($qtyBasis, 2) ?> <?= e($activePdo['unit_name']) ?></td>
+                            <td class="text-right" style="padding: 10px 14px; color: #64748b;">-</td>
+                            <td class="text-right" style="padding: 10px 14px;">Rp <?= number_format((float)$activePdo['cost_price'], 0, ',', '.') ?></td>
+                            <td class="text-right" style="padding: 10px 14px; font-weight: 700;">Rp <?= number_format($detailBbl, 0, ',', '.') ?></td>
                             <td class="text-center" style="padding: 10px 14px;">
-                                <span class="badge" style="background: <?= $var <= 0 ? '#dcfce7' : '#fee2e2' ?>; color: <?= $var <= 0 ? '#15803d' : '#b91c1c' ?>; font-size: 11px; font-weight: 700; padding: 2px 6px;">
-                                    <?= $var > 0 ? "+{$var}%" : "{$var}%" ?>
-                                </span>
+                                <span class="badge" style="background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 700; padding: 2px 6px;">Estimasi</span>
                             </td>
                         </tr>
-                    <?php endforeach; ?>
+                    <?php else: ?>
+                        <tr>
+                            <td colspan="6" class="text-center" style="padding: 18px; color: #64748b;">
+                                Belum ada pemakaian bahan baku aktual yang tercatat untuk SPK ini.
+                            </td>
+                        </tr>
+                    <?php endif; ?>
                 </tbody>
                 <tfoot>
                     <tr style="background: #f8fafc; font-weight: 700;">
                         <td colspan="4" class="text-right" style="padding: 12px 14px;">Subtotal Biaya Bahan Baku Langsung (BBL):</td>
-                        <td class="text-right" style="padding: 12px 14px; color: #EE2726; font-size: 14px;">Rp <?= number_format($sumBbl, 0, ',', '.') ?></td>
+                        <td class="text-right" style="padding: 12px 14px; color: #EE2726; font-size: 14px;">Rp <?= number_format($detailBbl, 0, ',', '.') ?></td>
                         <td></td>
                     </tr>
                 </tfoot>
@@ -695,17 +789,21 @@ include __DIR__ . '/../../includes/header.php';
                 <span style="font-size: 13.5px; font-weight: 700; color: #1e293b;">2. Tenaga Kerja Langsung (BTKL)</span>
             </div>
             <div style="padding: 16px;">
-                <div style="display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-size: 13px;">
-                    <span>Upah Operator Lini Cetak &amp; Oven:</span>
-                    <strong>Rp <?= number_format($detailTotalCost * 0.12, 0, ',', '.') ?></strong>
-                </div>
-                <div style="display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-size: 13px;">
-                    <span>Upah Operator Mesin Packaging:</span>
-                    <strong>Rp <?= number_format($detailTotalCost * 0.094, 0, ',', '.') ?></strong>
-                </div>
+                <?php if (empty($btklRows)): ?>
+                    <div style="padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-size: 13px; color: #64748b;">
+                        Belum ada pencatatan biaya tenaga kerja langsung aktual.
+                    </div>
+                <?php else: ?>
+                    <?php foreach ($btklRows as $bRow): ?>
+                        <div style="display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-size: 13px; gap: 12px;">
+                            <span><?= e($bRow['description']) ?></span>
+                            <strong style="white-space: nowrap;">Rp <?= number_format((float)$bRow['amount'], 0, ',', '.') ?></strong>
+                        </div>
+                    <?php endforeach; ?>
+                <?php endif; ?>
                 <div style="display: flex; justify-content: space-between; padding: 10px 0; font-size: 14px; font-weight: 700; color: #2563eb;">
-                    <span>Subtotal BTKL:</span>
-                    <span>Rp <?= number_format($detailTotalCost * 0.214, 0, ',', '.') ?></span>
+                    <span>Subtotal BTKL Aktual:</span>
+                    <span>Rp <?= number_format($detailBtkl, 0, ',', '.') ?></span>
                 </div>
             </div>
         </div>
@@ -716,17 +814,21 @@ include __DIR__ . '/../../includes/header.php';
                 <span style="font-size: 13.5px; font-weight: 700; color: #1e293b;">3. Biaya Overhead Pabrik (BOP)</span>
             </div>
             <div style="padding: 16px;">
-                <div style="display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-size: 13px;">
-                    <span>Beban Listrik &amp; Bahan Bakar Gas Oven:</span>
-                    <strong>Rp <?= number_format($detailTotalCost * 0.08, 0, ',', '.') ?></strong>
-                </div>
-                <div style="display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-size: 13px;">
-                    <span>Depresiasi Mesin &amp; Pemeliharaan Rutin:</span>
-                    <strong>Rp <?= number_format($detailTotalCost * 0.064, 0, ',', '.') ?></strong>
-                </div>
+                <?php if (empty($bopRows)): ?>
+                    <div style="padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-size: 13px; color: #64748b;">
+                        Belum ada pencatatan biaya overhead mesin aktual.
+                    </div>
+                <?php else: ?>
+                    <?php foreach ($bopRows as $oRow): ?>
+                        <div style="display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #f1f5f9; font-size: 13px; gap: 12px;">
+                            <span><?= e($oRow['description']) ?></span>
+                            <strong style="white-space: nowrap;">Rp <?= number_format((float)$oRow['amount'], 0, ',', '.') ?></strong>
+                        </div>
+                    <?php endforeach; ?>
+                <?php endif; ?>
                 <div style="display: flex; justify-content: space-between; padding: 10px 0; font-size: 14px; font-weight: 700; color: #d97706;">
-                    <span>Subtotal BOP Dibebankan:</span>
-                    <span>Rp <?= number_format($detailTotalCost * 0.144, 0, ',', '.') ?></span>
+                    <span>Subtotal BOP Aktual:</span>
+                    <span>Rp <?= number_format($detailBop, 0, ',', '.') ?></span>
                 </div>
             </div>
         </div>
@@ -735,9 +837,14 @@ include __DIR__ . '/../../includes/header.php';
 
     <!-- REKAPITULASI TOTAL HPP DAN HPP PER UNIT -->
     <div class="hpp-section-card" style="border: 2px solid #e2e8f0;">
-        <div style="background: #f8fafc; padding: 18px 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: gap: 16px;">
+        <div style="background: #f8fafc; padding: 18px 24px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px;">
             <div>
-                <div style="font-size: 12px; font-weight: 700; color: #64748b; text-transform: uppercase;">TOTAL HARGA POKOK PRODUKSI (HPP)</div>
+                <div style="font-size: 12px; font-weight: 700; color: #64748b; text-transform: uppercase;">
+                    TOTAL HARGA POKOK PRODUKSI (HPP)
+                    <span class="badge" style="margin-left: 6px; background: <?= $isHistoricalEstimate ? '#fef3c7' : '#dcfce7' ?>; color: <?= $isHistoricalEstimate ? '#92400e' : '#15803d' ?>; font-size: 10.5px; padding: 2px 7px; border-radius: 4px;">
+                        <?= $isHistoricalEstimate ? 'Estimasi Historis' : 'Biaya Aktual' ?>
+                    </span>
+                </div>
                 <div style="font-size: 26px; font-weight: 800; color: #EE2726; margin-top: 4px;">
                     Rp <?= number_format($detailTotalCost, 0, ',', '.') ?>
                 </div>

@@ -15,7 +15,7 @@ $activeTab = $_GET['tab'] ?? 'input';
 $selectedPdoId = (int)($_GET['pdo_id'] ?? ($_POST['production_order_id'] ?? 0));
 $selectedPdo = null;
 
-// Ambil SPK yang sedang berjalan (Approved, Waiting Material, In Progress, Waiting QC, atau Rework)
+// Ambil SPK yang siap realisasi (In Progress, Rework, Waiting QC, dan bahan baku sudah dikeluarkan)
 $runningOrders = $db->query("
     SELECT pdo.*, i.name AS product_name, i.code AS product_code, u.name AS unit_name,
            b.code AS bom_code, wm.name AS wh_mat_name, wo.name AS wh_out_name
@@ -25,13 +25,21 @@ $runningOrders = $db->query("
     LEFT JOIN boms b ON pdo.bom_id = b.id
     JOIN warehouses wm ON pdo.warehouse_material_id = wm.id
     JOIN warehouses wo ON pdo.warehouse_output_id = wo.id
-    WHERE pdo.status IN ('in_progress', 'waiting_qc', 'approved', 'waiting_material', 'rework')
+    WHERE pdo.status IN ('in_progress', 'rework', 'waiting_qc')
+      AND EXISTS (
+          SELECT 1 FROM material_issues mi
+          WHERE mi.production_order_id = pdo.id AND mi.status = 'issued'
+      )
     ORDER BY CASE WHEN pdo.status IN ('in_progress', 'rework') THEN 1 ELSE 2 END, pdo.id DESC
 ")->fetchAll();
 
 if ($selectedPdoId <= 0 && !empty($runningOrders)) {
     $selectedPdoId = (int)$runningOrders[0]['id'];
 }
+
+$selectedPdoIssuedCount = 0;
+$selectedPdoCanRealize = false;
+$realizationBlockReason = '';
 
 if ($selectedPdoId > 0) {
     $stmtPdo = $db->prepare("
@@ -47,6 +55,20 @@ if ($selectedPdoId > 0) {
     ");
     $stmtPdo->execute([':id' => $selectedPdoId]);
     $selectedPdo = $stmtPdo->fetch();
+
+    if ($selectedPdo) {
+        $stmtMiCnt = $db->prepare("SELECT COUNT(*) FROM material_issues WHERE production_order_id = :id AND status = 'issued'");
+        $stmtMiCnt->execute([':id' => $selectedPdoId]);
+        $selectedPdoIssuedCount = (int)$stmtMiCnt->fetchColumn();
+
+        if (!in_array($selectedPdo['status'], ['in_progress', 'rework', 'waiting_qc'], true)) {
+            $realizationBlockReason = "SPK {$selectedPdo['po_number']} berstatus '" . strtoupper($selectedPdo['status']) . "' dan belum siap untuk realisasi produksi.";
+        } elseif ($selectedPdoIssuedCount <= 0) {
+            $realizationBlockReason = "Pengeluaran bahan baku (Material Issue) untuk SPK {$selectedPdo['po_number']} belum diproses. Selesaikan pengeluaran bahan terlebih dahulu sebelum mencatat realisasi produksi.";
+        } else {
+            $selectedPdoCanRealize = true;
+        }
+    }
 }
 
 $allMachines = $db->query("SELECT * FROM machines WHERE status = 'active' ORDER BY id ASC")->fetchAll();
@@ -76,6 +98,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_realization'])
 
     if (!$selectedPdo || (int)$selectedPdo['id'] !== $pdoId) {
         $errors[] = 'Data Perintah Produksi tidak valid.';
+    } elseif (!$selectedPdoCanRealize) {
+        $errors[] = $realizationBlockReason ?: 'SPK belum memenuhi prasyarat pengeluaran bahan baku dan status pelaksanaan.';
     }
     if ($qtyGood <= 0 && $qtyRework <= 0 && $qtyScrap <= 0) {
         $errors[] = 'Kuantitas hasil produksi (Good, Rework, atau Scrap) harus lebih dari 0.';
@@ -512,7 +536,16 @@ include __DIR__ . '/../../includes/header.php';
         </div>
     </div>
 
-    <?php if ($selectedPdo): ?>
+    <?php if ($selectedPdo && !$selectedPdoCanRealize): ?>
+        <div class="alert alert-danger" style="border-radius: 8px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+            <div>
+                <strong>Realisasi Produksi Diblokir:</strong> <?= e($realizationBlockReason) ?>
+            </div>
+            <a href="index.php?page=production/material_issues&tab=issue&pdo_id=<?= $selectedPdo['id'] ?>" class="btn btn-sm btn-primary" style="background: #EE2726; border-color: #EE2726; font-weight: 700;">
+                Proses Pengeluaran Bahan &rarr;
+            </a>
+        </div>
+    <?php elseif ($selectedPdo && $selectedPdoCanRealize): ?>
         
         <form action="index.php?page=production/outputs&tab=input&pdo_id=<?= $selectedPdo['id'] ?>" method="POST">
             <?= csrfField() ?>
