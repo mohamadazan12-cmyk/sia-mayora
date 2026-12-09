@@ -385,7 +385,7 @@ include __DIR__ . '/../../includes/header.php';
                                     </td>
                                     <td><?= formatDate($inv['invoice_date']) ?></td>
                                     <td>
-                                        <span style="<?= (strtotime($inv['due_date']) < time()) ? 'color:#dc2626; font-weight:600;' : '' ?>">
+                                        <span style="<?= (substr((string)$inv['due_date'], 0, 10) < date('Y-m-d')) ? 'color:#dc2626; font-weight:600;' : '' ?>">
                                             <?= formatDate($inv['due_date']) ?>
                                         </span>
                                     </td>

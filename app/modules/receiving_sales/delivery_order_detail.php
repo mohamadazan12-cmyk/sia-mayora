@@ -76,7 +76,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         } elseif ($action === 'ship_order' && in_array($do['status'], ['draft', 'picking', 'packed'])) {
             if ($do['do_date'] > date('Y-m-d')) {
-                throw new Exception("Tanggal pengiriman aktual ({$do['do_date']}) berada di masa depan. Pengiriman aktual hanya dapat dilakukan pada atau sebelum tanggal sistem (" . date('d-m-Y') . ").");
+                throw new Exception("Tanggal pengiriman aktual ({$do['do_date']}) berada di masa depan. Pengiriman aktual hanya dapat dilakukan pada atau sebelum tanggal sistem (" . formatDate(date('Y-m-d')) . ").");
             }
             // Deduct stock atomically for each item using InventoryService + FEFO batch deduction
             foreach ($doItems as $item) {

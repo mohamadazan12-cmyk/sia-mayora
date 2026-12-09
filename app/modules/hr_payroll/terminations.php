@@ -255,7 +255,7 @@ include __DIR__ . '/../../includes/header.php';
                             <br><small style="color:#6b7280;"><?= e($d['letter_number']) ?></small>
                         <?php endif; ?>
                     </td>
-                    <td><?= e(date('d M Y', strtotime($d['effective_date']))) ?></td>
+                    <td><?= e(formatDateLong($d['effective_date'])) ?></td>
                     <td style="text-align:right;"><?= formatRupiah($d['last_salary']) ?></td>
                     <td style="text-align:right; font-weight:600; color:#16a34a;">+<?= formatRupiah($d['severance_amount']) ?></td>
                     <td style="text-align:right; color:#dc2626;">

@@ -277,7 +277,7 @@ include __DIR__ . '/../../includes/header.php';
                         <span style="color:#6b7280;">Jabatan:</span> <?= e($d['jab_lama'] ?: '-') ?> &rarr; <b style="color:#111827;"><?= e($d['jab_baru'] ?: '-') ?></b><br>
                         <span style="color:#6b7280;">Dept:</span> <?= e($d['dep_lama'] ?: '-') ?> &rarr; <b style="color:#111827;"><?= e($d['dep_baru'] ?: '-') ?></b>
                     </td>
-                    <td><?= e(date('d M Y', strtotime($d['effective_date']))) ?></td>
+                    <td><?= e(formatDateLong($d['effective_date'])) ?></td>
                     <td>
                         <?php if (!empty($d['sk_number'])): ?>
                             <small style="font-weight:600; color:#374151; display:block;"><?= e($d['sk_number']) ?></small>

@@ -262,7 +262,7 @@ include __DIR__ . '/../../includes/header.php';
             <table class="table">
                 <thead>
                     <tr>
-                        <th style="width:140px;">Waktu &amp; Tanggal</th>
+                        <th style="width:185px;">Waktu &amp; Tanggal</th>
                         <th style="width:160px;">Operator / Pengguna</th>
                         <th style="width:140px;">Tindakan (Action)</th>
                         <th style="width:140px;">Entitas Data</th>

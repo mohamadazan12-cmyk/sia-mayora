@@ -212,7 +212,7 @@ include __DIR__ . '/../../includes/header.php';
                             <?= e($n['title']) ?>
                         </h4>
                         <span style="font-size: 11px; color: #94a3b8; white-space: nowrap;">
-                            <?= date('d M Y, H:i', strtotime($n['created_at'])) ?>
+                            <?= formatDateTime($n['created_at']) ?>
                         </span>
                     </div>
 

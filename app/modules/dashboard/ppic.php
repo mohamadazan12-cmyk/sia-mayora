@@ -272,7 +272,7 @@ include __DIR__ . '/../../includes/dashboard_header.php';
         <!-- Tanggal Hari Ini -->
         <div class="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-semibold text-gray-700 flex items-center gap-2 shadow-sm">
             <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-            Hari Ini, <?= date('d M Y') ?>
+            Hari Ini, <?= formatDateLong(date('Y-m-d')) ?>
         </div>
 
         <!-- Shift Selector -->
@@ -576,7 +576,7 @@ include __DIR__ . '/../../includes/dashboard_header.php';
                         </div>
                         <div style="font-size: 11px; color: #64748b; margin-top: 6px; display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #f8fafc; padding-top: 6px;">
                             <span>Petugas: <?= e($qc['inspector_name'] ?? 'QC Inspector') ?></span>
-                            <span><?= date('d M Y', strtotime($qc['inspection_date'])) ?></span>
+                            <span><?= formatDateLong($qc['inspection_date']) ?></span>
                         </div>
                     </div>
                 <?php endforeach; ?>

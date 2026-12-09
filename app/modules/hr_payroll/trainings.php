@@ -238,9 +238,9 @@ include __DIR__ . '/../../includes/header.php';
                         <small style="color:#6b7280; font-family:monospace;"><?= e($d['training_code'] ?: '-') ?></small>
                     </td>
                     <td>
-                        <?= e(date('d M Y', strtotime($d['start_date']))) ?>
+                        <?= e(formatDateLong($d['start_date'])) ?>
                         <?php if (!empty($d['end_date']) && $d['end_date'] !== $d['start_date']): ?>
-                            <br><small style="color:#6b7280;">s/d <?= e(date('d M Y', strtotime($d['end_date']))) ?></small>
+                            <br><small style="color:#6b7280;">s/d <?= e(formatDateLong($d['end_date'])) ?></small>
                         <?php endif; ?>
                     </td>
                     <td style="text-align:right; font-weight:600; color:#111827;">
