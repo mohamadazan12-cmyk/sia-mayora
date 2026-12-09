@@ -152,7 +152,7 @@ if (!function_exists('isNavActive')) {
     }
 }
 ?>
-<aside class="side sidebar">
+<aside class="side sidebar" id="sia-sidebar">
     <div style="padding: 4px 6px 12px; border-bottom: 1px solid #f1f2f6; margin-bottom: 6px;">
         <img src="assets/logo.png" class="slogo" alt="MAYORA" onerror="this.onerror=null; this.src='img/logo.png';">
         <div class="stitle">
@@ -733,3 +733,80 @@ if (!function_exists('isNavActive')) {
         <small>SIA PT Mayora Indah Tbk &bull; v1.0</small>
     </div>
 </aside>
+<script>
+(function () {
+    var sb = document.getElementById('sia-sidebar');
+    if (!sb) return;
+    var key = 'sia_sidebar_scroll_' + <?= json_encode($roleCode) ?>;
+    var userScrolled = false;
+
+    function getSavedScroll() {
+        try {
+            var raw = sessionStorage.getItem(key);
+            if (raw === null) return null;
+            var val = parseInt(raw, 10);
+            return (!isNaN(val) && val >= 0) ? val : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function saveScroll() {
+        try {
+            sessionStorage.setItem(key, String(Math.round(sb.scrollTop)));
+        } catch (e) {}
+    }
+
+    // Pulihkan posisi scroll segera sebelum konten utama dirender untuk mencegah flicker/loncat
+    var saved = getSavedScroll();
+    if (saved !== null) {
+        sb.scrollTop = saved;
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(function () {
+                if (!userScrolled) {
+                    sb.scrollTop = saved;
+                }
+            });
+        }
+    } else {
+        var activeLink = sb.querySelector('a.active, a.on');
+        if (activeLink && typeof activeLink.scrollIntoView === 'function') {
+            var sbRect = sb.getBoundingClientRect();
+            var linkRect = activeLink.getBoundingClientRect();
+            if (linkRect.bottom > sbRect.bottom || linkRect.top < sbRect.top) {
+                activeLink.scrollIntoView({ block: 'center', behavior: 'auto' });
+                saveScroll();
+            }
+        }
+    }
+
+    var rafPending = false;
+    sb.addEventListener('scroll', function () {
+        userScrolled = true;
+        if (!rafPending && typeof requestAnimationFrame === 'function') {
+            rafPending = true;
+            requestAnimationFrame(function () {
+                rafPending = false;
+                saveScroll();
+            });
+        } else {
+            saveScroll();
+        }
+    }, { passive: true });
+
+    sb.addEventListener('click', function (e) {
+        if (e.target && e.target.closest && e.target.closest('a')) {
+            saveScroll();
+        }
+    });
+
+    window.addEventListener('pagehide', saveScroll);
+
+    document.addEventListener('click', function (e) {
+        var link = e.target && e.target.closest ? e.target.closest('a[href*="page=logout"]') : null;
+        if (link) {
+            try { sessionStorage.removeItem(key); } catch (err) {}
+        }
+    });
+})();
+</script>
