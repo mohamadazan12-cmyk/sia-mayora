@@ -374,6 +374,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 include __DIR__ . '/../../includes/header.php';
+$canProcessSupplierInvoice = hasRole(['admin', 'Administrator', 'finance', 'Petugas Keuangan / Finance', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'purchasing', 'pembelian', 'Petugas Pembelian']);
 ?>
 
 <div class="page-header">
@@ -391,9 +392,15 @@ include __DIR__ . '/../../includes/header.php';
         <?php endif; ?>
         
         <?php if (!$existingInvoice && in_array($gr['status'], ['accepted', 'partially_accepted'])): ?>
-            <a href="index.php?page=expenditure_procurement/invoice_create&gr_id=<?= $gr['id'] ?>" class="btn btn-primary" style="background: #16a34a; border-color: #16a34a; font-weight: 700;">
-                📄 Proses Tagihan Pemasok &amp; Three-Way Match &raquo;
-            </a>
+            <?php if ($canProcessSupplierInvoice): ?>
+                <a href="index.php?page=expenditure_procurement/invoice_create&gr_id=<?= $gr['id'] ?>" class="btn btn-primary" style="background: #16a34a; border-color: #16a34a; font-weight: 700;">
+                    📄 Proses Tagihan Pemasok &amp; Three-Way Match &raquo;
+                </a>
+            <?php else: ?>
+                <span class="badge badge-info" style="padding: 9px 14px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd;">
+                    ⏳ Menunggu Tindakan Finance (Tagihan &amp; Three-Way Match)
+                </span>
+            <?php endif; ?>
         <?php endif; ?>
 
         <?php if ($gr['status'] !== 'cancelled'): ?>
@@ -480,9 +487,13 @@ include __DIR__ . '/../../includes/header.php';
             <div>
                 Nomor Invoice: <strong><?= e($existingInvoice['invoice_number']) ?></strong> &bull; Total: <?= formatRupiah($existingInvoice['total_amount']) ?> &bull; Status: <?= getStatusBadge($existingInvoice['status']) ?>
             </div>
-            <a href="index.php?page=expenditure_procurement/invoice_detail&id=<?= $existingInvoice['id'] ?>" class="btn btn-sm btn-secondary">
-                Buka Faktur Pemasok &raquo;
-            </a>
+            <?php if ($canProcessSupplierInvoice): ?>
+                <a href="index.php?page=expenditure_procurement/invoice_detail&id=<?= $existingInvoice['id'] ?>" class="btn btn-sm btn-secondary">
+                    Buka Faktur Pemasok &raquo;
+                </a>
+            <?php else: ?>
+                <span style="font-size: 12px; color: #64748b;">Diproses oleh Finance</span>
+            <?php endif; ?>
         </div>
     </div>
 <?php endif; ?>

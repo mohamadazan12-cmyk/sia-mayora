@@ -228,7 +228,7 @@ try {
             // PR Status
             $prStatus = 'approved';
             if ($isRecentWeek && $pb === $procBatches) {
-                $prStatus = ($pb % 2 === 0) ? 'pending_approval' : 'submitted';
+                $prStatus = 'pending_approval';
             }
 
             $stmtPR->execute([$prNum, $userByRole['gudang'], $dateStr, 'Kebutuhan pemenuhan stok bahan baku Mayora', $subtotal, $prStatus, $dateStr . ' 08:30:00']);

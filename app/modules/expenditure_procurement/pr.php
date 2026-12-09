@@ -10,6 +10,48 @@ $breadcrumbCategory = 'Pengeluaran';
 $db = getDbConnection();
 $user = currentUser();
 
+$isPrApprover = hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer']);
+$isPrStaff = hasRole(['gudang', 'Petugas Gudang', 'purchasing', 'pembelian', 'Petugas Pembelian']);
+$isPrOwner = function (array $prRow) use ($user): bool {
+    $uid = (int)($user['id'] ?? 0);
+    return $uid > 0 && ((int)($prRow['requested_by'] ?? 0) === $uid || (int)($prRow['created_by'] ?? 0) === $uid);
+};
+$canCancelPr = function (array $prRow) use ($isPrApprover, $isPrStaff, $isPrOwner): bool {
+    if (!in_array($prRow['status'] ?? '', ['draft', 'revision', 'pending_approval', 'approved'], true)) {
+        return false;
+    }
+    if ($isPrApprover) {
+        return true;
+    }
+    return $isPrStaff && $isPrOwner($prRow) && ($prRow['status'] ?? '') !== 'approved';
+};
+
+// Self-heal any legacy PR rows with empty/NULL status using actual PO & approval relations
+$brokenPrs = $db->query("SELECT id, pr_number, status FROM purchase_requisitions WHERE status = '' OR status IS NULL")->fetchAll();
+if (!empty($brokenPrs)) {
+    foreach ($brokenPrs as $bpr) {
+        $bprId = (int)$bpr['id'];
+        $stmtPoCheck = $db->prepare("SELECT COUNT(*) FROM purchase_orders WHERE purchase_requisition_id = :id AND status != 'cancelled'");
+        $stmtPoCheck->execute([':id' => $bprId]);
+        $hasPo = (int)$stmtPoCheck->fetchColumn() > 0;
+
+        $repairedStatus = 'pending_approval';
+        if ($hasPo) {
+            $repairedStatus = 'ordered';
+        } else {
+            $stmtApp = $db->prepare("SELECT decision FROM approvals WHERE entity_type = 'purchase_requisition' AND entity_id = :id ORDER BY id DESC LIMIT 1");
+            $stmtApp->execute([':id' => $bprId]);
+            $dec = $stmtApp->fetchColumn();
+            if (in_array($dec, ['approved', 'rejected', 'revision'], true)) {
+                $repairedStatus = $dec;
+            }
+        }
+        $db->prepare("UPDATE purchase_requisitions SET status = :st, updated_at = NOW() WHERE id = :id")
+           ->execute([':st' => $repairedStatus, ':id' => $bprId]);
+        logAudit((int)($user['id'] ?? 1), 'repair_status', 'purchase_requisitions', $bprId, ['status' => $bpr['status']], ['status' => $repairedStatus, 'reason' => 'Rekonsiliasi status PR kosong berdasarkan relasi PO dan riwayat persetujuan']);
+    }
+}
+
 // Handle POST actions (Cancel, Delete)
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     requireCsrf();
@@ -24,7 +66,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($prData) {
             if ($action === 'cancel_pr') {
                 $cancelReason = trim($_POST['cancel_reason'] ?? '');
-                if (empty($cancelReason)) {
+                if (!$canCancelPr($prData)) {
+                    setFlash('error', "Anda tidak memiliki otorisasi untuk membatalkan PR {$prData['pr_number']} (hanya pembuat PR sebelum disetujui, atau Manajer/Admin).");
+                } elseif (empty($cancelReason)) {
                     setFlash('error', 'Alasan pembatalan PR wajib diisi.');
                 } else {
                     $refs = checkRecordReferences('purchase_requisitions', $prId, $db);
@@ -39,16 +83,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $upd = $db->prepare("UPDATE purchase_requisitions SET status = 'cancelled', notes = CONCAT_WS(' | Batal: ', notes, :reason), updated_at = NOW(), updated_by = :uid WHERE id = :id");
                         $upd->execute([':reason' => $cancelReason, ':uid' => $user['id'], ':id' => $prId]);
 
-                        logAudit($user['id'], 'cancel', 'purchase_requisitions', $prId, ['status' => $prData['status']], [
-                            'status' => 'cancelled',
-                            'reason' => $cancelReason,
+                        logAudit($user['id'], 'cancel', 'purchase_requisitions', $prId, [
+                            'status'       => $prData['status'],
+                            'requested_by' => $prData['requested_by'],
+                        ], [
+                            'status'            => 'cancelled',
+                            'reason'            => $cancelReason,
+                            'cancelled_by_role' => $user['role_code'] ?? '',
                         ]);
                         $db->commit();
                         setFlash('success', "Permintaan Pembelian {$prData['pr_number']} berhasil dibatalkan.");
                     }
                 }
             } elseif ($action === 'delete_pr') {
-                if ($prData['status'] !== 'draft') {
+                if (!$isPrApprover && !($isPrStaff && $isPrOwner($prData))) {
+                    setFlash('error', "Anda tidak memiliki otorisasi untuk menghapus PR milik pengguna lain.");
+                } elseif ($prData['status'] !== 'draft') {
                     setFlash('error', "Hanya PR berstatus Draf yang dapat dihapus.");
                 } else {
                     $refs = checkRecordReferences('purchase_requisitions', $prId, $db);
@@ -156,6 +206,7 @@ include __DIR__ . '/../../includes/header.php';
             <option value="ordered" <?= $status === 'ordered' ? 'selected' : '' ?>>Sudah Dipesan (PO)</option>
             <option value="rejected" <?= $status === 'rejected' ? 'selected' : '' ?>>Ditolak</option>
             <option value="revision" <?= $status === 'revision' ? 'selected' : '' ?>>Revisi</option>
+            <option value="cancelled" <?= $status === 'cancelled' ? 'selected' : '' ?>>Dibatalkan</option>
         </select>
     </div>
     <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
@@ -210,17 +261,17 @@ include __DIR__ . '/../../includes/header.php';
                                 <a href="index.php?page=expenditure_procurement/pr_detail&id=<?= $pr['id'] ?>" class="btn btn-sm btn-secondary" title="Detail Dokumen">
                                     Detail
                                 </a>
-                                <?php if ($canManagePrList && in_array($pr['status'], ['draft', 'revision'])): ?>
+                                <?php if (($isPrApprover || ($isPrStaff && $isPrOwner($pr))) && in_array($pr['status'], ['draft', 'revision'])): ?>
                                     <a href="index.php?page=expenditure_procurement/pr_create&id=<?= $pr['id'] ?>" class="btn btn-sm btn-warning" title="Edit PR">
                                         Edit
                                     </a>
                                 <?php endif; ?>
-                                <?php if ($canManagePrList && in_array($pr['status'], ['draft', 'pending_approval', 'approved']) && $pr['status'] !== 'ordered'): ?>
+                                <?php if ($canCancelPr($pr)): ?>
                                     <button type="button" class="btn btn-sm btn-danger" onclick="openCancelModal(<?= $pr['id'] ?>, '<?= e($pr['pr_number']) ?>')" title="Batalkan PR">
                                         Batal
                                     </button>
                                 <?php endif; ?>
-                                <?php if ($canManagePrList && $pr['status'] === 'draft'): ?>
+                                <?php if (($isPrApprover || ($isPrStaff && $isPrOwner($pr))) && $pr['status'] === 'draft'): ?>
                                     <form action="index.php?page=expenditure_procurement/pr" method="POST" style="display:inline;" data-confirm="Hapus draf PR <?= e($pr['pr_number']) ?>?" data-confirm-title="Konfirmasi Tindakan">
                                         <?= csrfField() ?>
                                         <input type="hidden" name="action" value="delete_pr">

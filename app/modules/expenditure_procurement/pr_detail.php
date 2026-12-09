@@ -12,6 +12,8 @@ $user = currentUser();
 require_once __DIR__ . '/../../services/notification_service.php';
 
 $canManagePr = hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'gudang', 'Petugas Gudang', 'purchasing', 'pembelian', 'Petugas Pembelian']);
+$isPrApprover = hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer']);
+$isPrStaff = hasRole(['gudang', 'Petugas Gudang', 'purchasing', 'pembelian', 'Petugas Pembelian']);
 $canCreatePoFromPr = hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'purchasing', 'pembelian', 'Petugas Pembelian']);
 
 $prId = (int)($_GET['id'] ?? 0);
@@ -39,6 +41,12 @@ if (!$pr) {
     header('Location: index.php?page=expenditure_procurement/pr');
     exit;
 }
+
+$isPrOwner = ((int)($user['id'] ?? 0) > 0 && ((int)($pr['requested_by'] ?? 0) === (int)$user['id'] || (int)($pr['created_by'] ?? 0) === (int)$user['id']));
+$canEditPr = ($isPrApprover || ($isPrStaff && $isPrOwner)) && in_array($pr['status'], ['draft', 'revision'], true);
+$canCancelThisPr = in_array($pr['status'], ['draft', 'revision', 'pending_approval', 'approved'], true)
+    && ($isPrApprover || ($isPrStaff && $isPrOwner && $pr['status'] !== 'approved'));
+$canDeleteThisPr = ($pr['status'] === 'draft') && ($isPrApprover || ($isPrStaff && $isPrOwner));
 
 // Fetch Items
 $stmtItems = $db->prepare("
@@ -172,6 +180,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             setFlash('warning', 'Permintaan revisi berhasil dikirim.');
         } elseif ($action === 'cancel_pr') {
+            if (!$canCancelThisPr) {
+                throw new Exception("Anda tidak memiliki hak otorisasi untuk membatalkan PR {$pr['pr_number']} (hanya pembuat PR sebelum disetujui, atau Manajer/Admin).");
+            }
             $cancelReason = trim($_POST['cancel_reason'] ?? '');
             if (empty($cancelReason)) {
                 throw new Exception('Alasan pembatalan PR wajib diisi.');
@@ -194,15 +205,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $upd = $db->prepare("UPDATE purchase_requisitions SET status = 'cancelled', notes = CONCAT_WS(' | Batal: ', notes, :reason), updated_at = NOW(), updated_by = :uid WHERE id = :id");
             $upd->execute([':reason' => $cancelReason, ':uid' => $user['id'], ':id' => $prId]);
 
-            logAudit($user['id'], 'cancel', 'purchase_requisitions', $prId, ['status' => $pr['status']], [
-                'status' => 'cancelled',
-                'reason' => $cancelReason,
+            logAudit($user['id'], 'cancel', 'purchase_requisitions', $prId, [
+                'status'       => $pr['status'],
+                'requested_by' => $pr['requested_by'],
+            ], [
+                'status'            => 'cancelled',
+                'reason'            => $cancelReason,
+                'cancelled_by_role' => $user['role_code'] ?? '',
             ]);
 
             $db->commit();
             setFlash('success', "Permintaan Pembelian {$pr['pr_number']} berhasil dibatalkan.");
 
         } elseif ($action === 'delete_pr') {
+            if (!$isPrApprover && !($isPrStaff && $isPrOwner)) {
+                throw new Exception("Anda tidak memiliki hak otorisasi untuk menghapus PR milik pengguna lain.");
+            }
             if ($pr['status'] !== 'draft') {
                 throw new Exception("Hanya PR berstatus Draf yang dapat dihapus.");
             }
@@ -247,7 +265,7 @@ include __DIR__ . '/../../includes/header.php';
     </div>
     <div class="page-actions" style="display: flex; gap: 8px; flex-wrap: wrap;">
         <a href="index.php?page=expenditure_procurement/pr" class="btn btn-secondary">&laquo; Kembali</a>
-        <?php if ($canManagePr && in_array($pr['status'], ['draft', 'revision'])): ?>
+        <?php if ($canEditPr): ?>
             <a href="index.php?page=expenditure_procurement/pr_create&id=<?= $pr['id'] ?>" class="btn btn-warning">
                 ✏️ Edit PR
             </a>
@@ -257,12 +275,12 @@ include __DIR__ . '/../../includes/header.php';
                 + Buat PO dari PR Ini
             </a>
         <?php endif; ?>
-        <?php if ($canManagePr && in_array($pr['status'], ['draft', 'pending_approval', 'approved']) && $pr['status'] !== 'ordered'): ?>
+        <?php if ($canCancelThisPr): ?>
             <button type="button" class="btn btn-danger" onclick="openModal('cancel-pr-modal')">
                 ✕ Batalkan PR
             </button>
         <?php endif; ?>
-        <?php if ($canManagePr && $pr['status'] === 'draft'): ?>
+        <?php if ($canDeleteThisPr): ?>
             <form action="index.php?page=expenditure_procurement/pr_detail&id=<?= $prId ?>" method="POST" style="display:inline;" data-confirm="Hapus draf PR <?= e($pr['pr_number']) ?> secara permanen?" data-confirm-title="Konfirmasi Tindakan">
                 <?= csrfField() ?>
                 <input type="hidden" name="action" value="delete_pr">
@@ -431,6 +449,7 @@ include __DIR__ . '/../../includes/header.php';
     </div>
 <?php endif; ?>
 
+<?php if ($canCancelThisPr): ?>
 <!-- Modal Batalkan PR -->
 <div id="cancel-pr-modal" class="modal">
     <div class="modal-dialog">
@@ -459,5 +478,6 @@ include __DIR__ . '/../../includes/header.php';
         </div>
     </div>
 </div>
+<?php endif; ?>
 
 <?php include __DIR__ . '/../../includes/footer.php'; ?>
