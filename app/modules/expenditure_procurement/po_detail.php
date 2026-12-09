@@ -9,6 +9,7 @@ $breadcrumbCategory = 'Pengeluaran';
 
 $db = getDbConnection();
 $user = currentUser();
+$canManagePo = hasRole(['Supervisor/Manajer', 'Supervisor / Manajer', 'Administrator', 'manajer', 'manager', 'admin', 'Petugas Pembelian', 'pembelian', 'purchasing']);
 
 $poId = (int)($_GET['id'] ?? 0);
 if ($poId <= 0) {
@@ -81,6 +82,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
 
         } elseif ($action === 'cancel_po') {
+            if (!$canManagePo) {
+                throw new Exception("Anda tidak memiliki hak otorisasi untuk membatalkan Pesanan Pembelian (PO).");
+            }
             if (!in_array($po['status'], ['draft', 'pending_approval', 'approved'])) {
                 throw new Exception("PO berstatus '{$po['status']}' tidak dapat dibatalkan.");
             }
@@ -126,6 +130,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
 
         } elseif ($action === 'delete_po') {
+            if (!$canManagePo) {
+                throw new Exception("Anda tidak memiliki hak otorisasi untuk menghapus Pesanan Pembelian (PO).");
+            }
             if ($po['status'] !== 'draft') {
                 throw new Exception("Hanya PO berstatus Draf yang dapat dihapus secara permanen.");
             }
@@ -195,18 +202,20 @@ include __DIR__ . '/../../includes/header.php';
         <div class="page-subtitle">Status: <?= getStatusBadge($po['status']) ?> &bull; Tanggal PO: <?= formatDate($po['po_date']) ?></div>
     </div>
     <div class="page-actions" style="display: flex; gap: 8px; flex-wrap: wrap;">
-        <a href="index.php?page=expenditure_procurement/po" class="btn btn-secondary">&laquo; Kembali</a>
+        <?php if ($canManagePo): ?>
+            <a href="index.php?page=expenditure_procurement/po" class="btn btn-secondary">&laquo; Kembali</a>
+        <?php else: ?>
+            <a href="index.php?page=expenditure_procurement/gr" class="btn btn-secondary">&laquo; Kembali ke GR</a>
+        <?php endif; ?>
         
-        <?php if ($po['status'] === 'draft'): ?>
-            <?php if (hasRole(['Supervisor/Manajer', 'Supervisor / Manajer', 'Administrator', 'manajer', 'manager', 'admin', 'Petugas Pembelian', 'pembelian', 'purchasing'])): ?>
-                <form action="index.php?page=expenditure_procurement/po_detail&id=<?= $poId ?>" method="POST" style="display:inline;" data-confirm="Apakah Anda yakin ingin menyetujui dan menerbitkan Pesanan Pembelian <?= e($po['po_number']) ?>?" data-confirm-title="Konfirmasi Tindakan">
-                    <?= csrfField() ?>
-                    <input type="hidden" name="action" value="approve_po">
-                    <button type="submit" class="btn btn-primary">
-                        ✓ Terbitkan PO Resmi
-                    </button>
-                </form>
-            <?php endif; ?>
+        <?php if ($canManagePo && $po['status'] === 'draft'): ?>
+            <form action="index.php?page=expenditure_procurement/po_detail&id=<?= $poId ?>" method="POST" style="display:inline;" data-confirm="Apakah Anda yakin ingin menyetujui dan menerbitkan Pesanan Pembelian <?= e($po['po_number']) ?>?" data-confirm-title="Konfirmasi Tindakan">
+                <?= csrfField() ?>
+                <input type="hidden" name="action" value="approve_po">
+                <button type="submit" class="btn btn-primary">
+                    ✓ Terbitkan PO Resmi
+                </button>
+            </form>
             <a href="index.php?page=expenditure_procurement/po_create&id=<?= $po['id'] ?>" class="btn btn-warning">
                 ✏️ Edit PO
             </a>
@@ -219,19 +228,25 @@ include __DIR__ . '/../../includes/header.php';
             </form>
         <?php endif; ?>
 
-        <?php if (in_array($po['status'], ['approved', 'partially_received'])): ?>
+        <?php if (in_array($po['status'], ['approved', 'partially_received']) && hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'gudang', 'Petugas Gudang', 'purchasing', 'pembelian', 'Petugas Pembelian'])): ?>
             <a href="index.php?page=expenditure_procurement/gr_create&po_id=<?= $po['id'] ?>" class="btn btn-success">
                 📦 Catat Penerimaan Barang (GR)
             </a>
         <?php endif; ?>
 
-        <?php if (in_array($po['status'], ['draft', 'pending_approval', 'approved'])): ?>
+        <?php if ($canManagePo && in_array($po['status'], ['draft', 'pending_approval', 'approved'])): ?>
             <button type="button" class="btn btn-danger" onclick="openModal('cancel-po-modal')">
                 ✕ Batalkan PO
             </button>
         <?php endif; ?>
     </div>
 </div>
+
+<?php if (!$canManagePo): ?>
+    <div class="alert alert-info" style="margin-bottom: 16px;">
+        <strong>Mode Baca Terbatas (Referensi Penerimaan Barang):</strong> Anda melihat informasi Purchase Order ini sebagai referensi untuk penerimaan barang di gudang. Pengeditan, penerbitan, dan pembatalan PO hanya dapat dilakukan oleh Purchasing atau Manajer.
+    </div>
+<?php endif; ?>
 
 <?= renderWorkflowBanner('purchase_order', $po['status']) ?>
 
@@ -361,6 +376,7 @@ include __DIR__ . '/../../includes/header.php';
     </div>
 </div>
 
+<?php if ($canManagePo): ?>
 <!-- Modal Pembatalan PO -->
 <div id="cancel-po-modal" class="modal-overlay">
     <div class="modal-dialog">
@@ -387,5 +403,6 @@ include __DIR__ . '/../../includes/header.php';
         </form>
     </div>
 </div>
+<?php endif; ?>
 
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

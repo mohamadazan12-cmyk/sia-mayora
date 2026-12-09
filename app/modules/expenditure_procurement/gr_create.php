@@ -23,6 +23,15 @@ $openPos = $db->query("
 $selectedPoId = (int)($_GET['po_id'] ?? ($_POST['purchase_order_id'] ?? 0));
 $selectedPo = null;
 $poItems = [];
+$hasBahanBaku = false;
+$hasPackaging = false;
+$hasBarangJadi = false;
+
+$isPackagingWarehouse = function (array $wh): bool {
+    $code = strtoupper((string)($wh['code'] ?? ''));
+    $name = (string)($wh['name'] ?? '');
+    return strpos($code, 'PACK') !== false || strpos($code, 'PCK') !== false || stripos($name, 'kemasan') !== false;
+};
 
 if ($selectedPoId > 0) {
     $stmtPo = $db->prepare("
@@ -36,16 +45,75 @@ if ($selectedPoId > 0) {
 
     if ($selectedPo) {
         $stmtItems = $db->prepare("
-            SELECT poi.*, i.code AS item_code, i.name AS item_name, u.name AS unit_name
+            SELECT poi.*, i.code AS item_code, i.name AS item_name, u.name AS unit_name,
+                   ic.type AS category_type, ic.name AS category_name
             FROM purchase_order_items poi
             JOIN items i ON poi.item_id = i.id
+            LEFT JOIN item_categories ic ON i.category_id = ic.id
             LEFT JOIN units u ON i.unit_id = u.id
             WHERE poi.purchase_order_id = :po_id
         ");
         $stmtItems->execute([':po_id' => $selectedPoId]);
         $poItems = $stmtItems->fetchAll();
+
+        foreach ($poItems as $pit) {
+            $catType = $pit['category_type'] ?? 'bahan_baku';
+            if ($catType === 'packaging') {
+                $hasPackaging = true;
+            } elseif ($catType === 'barang_jadi') {
+                $hasBarangJadi = true;
+            } else {
+                $hasBahanBaku = true;
+            }
+        }
     }
 }
+
+// Filter allowed warehouses & determine recommended warehouse based on item category
+$allowedWarehouses = [];
+$recommendedWarehouseId = 0;
+foreach ($warehouses as $wh) {
+    $wType = $wh['type'] ?? '';
+    if ($wType === 'wip') {
+        continue;
+    }
+    if ($wType === 'barang_jadi' && (!$selectedPo || !$hasBarangJadi || $hasBahanBaku || $hasPackaging)) {
+        continue;
+    }
+    $allowedWarehouses[] = $wh;
+}
+
+if ($selectedPo && !empty($allowedWarehouses)) {
+    $scored = [];
+    foreach ($allowedWarehouses as $wh) {
+        $score = 0;
+        $wType = $wh['type'] ?? '';
+        $isPackWh = $isPackagingWarehouse($wh);
+        $isNewWh = strpos(strtoupper((string)$wh['code']), 'WH-') === 0;
+
+        if ($hasPackaging && !$hasBahanBaku && !$hasBarangJadi) {
+            if ($wType === 'bahan_baku' && $isPackWh) $score += 100;
+            elseif ($wType === 'bahan_baku') $score += 40;
+            elseif ($wType === 'umum') $score += 20;
+        } elseif ($hasBahanBaku && !$hasBarangJadi) {
+            if ($wType === 'bahan_baku' && !$isPackWh) $score += 100;
+            elseif ($wType === 'bahan_baku') $score += 40;
+            elseif ($wType === 'umum') $score += 20;
+        } elseif ($hasBarangJadi && !$hasBahanBaku && !$hasPackaging) {
+            if ($wType === 'barang_jadi') $score += 100;
+            elseif ($wType === 'umum') $score += 20;
+        } else {
+            if ($wType === 'bahan_baku') $score += 60;
+            elseif ($wType === 'umum') $score += 20;
+        }
+
+        if ($isNewWh) $score += 10;
+        $scored[] = ['id' => (int)$wh['id'], 'score' => $score];
+    }
+    usort($scored, fn($a, $b) => $b['score'] <=> $a['score'] ?: $a['id'] <=> $b['id']);
+    $recommendedWarehouseId = $scored[0]['id'];
+}
+$selectedWarehouseId = (int)($_POST['warehouse_id'] ?? $recommendedWarehouseId);
 
 $errors = [];
 
@@ -69,6 +137,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_gr'])) {
     }
     if ($warehouseId <= 0) {
         $errors[] = 'Gudang penerima barang wajib dipilih.';
+    } else {
+        $stmtWh = $db->prepare("SELECT id, code, name, type, is_active FROM warehouses WHERE id = :id");
+        $stmtWh->execute([':id' => $warehouseId]);
+        $whRecord = $stmtWh->fetch();
+        if (!$whRecord || (int)$whRecord['is_active'] !== 1) {
+            $errors[] = 'Gudang penerima tidak ditemukan atau tidak aktif.';
+        } elseif ($whRecord['type'] === 'wip') {
+            $errors[] = "Gudang '{$whRecord['name']}' bertipe WIP tidak dapat digunakan untuk penerimaan barang dari pemasok (GR).";
+        } elseif ($whRecord['type'] === 'barang_jadi' && (!$hasBarangJadi || $hasBahanBaku || $hasPackaging)) {
+            $errors[] = "Gudang '{$whRecord['name']}' bertipe Barang Jadi tidak sesuai untuk penerimaan bahan baku/kemasan. Pilih Gudang Bahan Baku, Gudang Kemasan, atau Area Karantina Mutu (QC).";
+        }
     }
     if (empty($receiptDate)) {
         $errors[] = 'Tanggal penerimaan wajib diisi.';
@@ -289,14 +368,32 @@ include __DIR__ . '/../../includes/header.php';
                     <div class="col-md-4">
                         <div class="form-group">
                             <label class="form-label required">Gudang Penerima</label>
-                            <select name="warehouse_id" class="form-control" required>
+                            <select name="warehouse_id" id="grWarehouseSelect" class="form-control" required>
                                 <option value="">-- Pilih Gudang --</option>
-                                <?php foreach ($warehouses as $wh): ?>
-                                    <option value="<?= $wh['id'] ?>">
-                                        <?= e($wh['name']) ?> (<?= e($wh['code']) ?> - <?= e($wh['type']) ?>)
+                                <?php foreach ($allowedWarehouses as $wh): ?>
+                                    <?php
+                                        $wId = (int)$wh['id'];
+                                        $isRec = ($wId === $recommendedWarehouseId);
+                                    ?>
+                                    <option value="<?= $wId ?>" data-wh-type="<?= e($wh['type']) ?>" <?= $selectedWarehouseId === $wId ? 'selected' : '' ?>>
+                                        <?= e($wh['name']) ?> (<?= e($wh['code']) ?> - <?= e($wh['type']) ?>)<?= $isRec ? ' [Rekomendasi]' : '' ?>
                                     </option>
                                 <?php endforeach; ?>
                             </select>
+                            <?php if ($recommendedWarehouseId > 0): ?>
+                                <?php
+                                    $recWh = null;
+                                    foreach ($allowedWarehouses as $aw) {
+                                        if ((int)$aw['id'] === $recommendedWarehouseId) { $recWh = $aw; break; }
+                                    }
+                                    $catLabel = $hasPackaging && !$hasBahanBaku ? 'Kemasan (Packaging)' : ($hasBahanBaku && !$hasPackaging ? 'Bahan Baku' : 'Bahan Baku & Kemasan');
+                                ?>
+                                <?php if ($recWh): ?>
+                                    <small style="color: #0369a1; display: block; margin-top: 4px;">
+                                        Rekomendasi kategori <strong><?= e($catLabel) ?></strong>: <strong><?= e($recWh['name']) ?> (<?= e($recWh['code']) ?>)</strong>. Area Karantina Mutu QC tetap tersedia bila perlu karantina.
+                                    </small>
+                                <?php endif; ?>
+                            <?php endif; ?>
                         </div>
                     </div>
                     <div class="col-md-4">

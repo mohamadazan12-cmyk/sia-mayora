@@ -416,7 +416,7 @@ function enforcePageAccess($page) {
 
         case 'gudang':
             if ($module === 'inventory') return true;
-            if ($module === 'expenditure_procurement' && (strpos($subpage, 'gr') === 0 || in_array($subpage, ['returns', 'pr', 'pr_create', 'pr_detail'], true))) return true;
+            if ($module === 'expenditure_procurement' && (strpos($subpage, 'gr') === 0 || in_array($subpage, ['returns', 'pr', 'pr_create', 'pr_detail', 'po_detail'], true))) return true;
             if ($module === 'receiving_sales' && (strpos($subpage, 'delivery_order') === 0 || in_array($subpage, ['sales_orders', 'sales_order_detail', 'returns'], true))) return true;
             if ($module === 'production' && in_array($subpage, ['material_requisitions', 'material_issues', 'order_detail', 'orders', ''])) return true;
             if ($module === 'master_data' && in_array($subpage, ['warehouses', 'items', 'units', ''])) return true;
