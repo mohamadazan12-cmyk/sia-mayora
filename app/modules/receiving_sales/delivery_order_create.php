@@ -10,8 +10,11 @@ $breadcrumbCategory = 'Penerimaan';
 $db = getDbConnection();
 $user = currentUser();
 
+requireRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'gudang', 'Petugas Gudang']);
+
 $selectedSoId = (int)($_GET['so_id'] ?? 0);
-$selectedWarehouseId = (int)($_GET['warehouse_id'] ?? 0);
+$hasExplicitWarehouse = isset($_GET['warehouse_id']) && $_GET['warehouse_id'] !== '' && empty($_GET['auto_wh']);
+$selectedWarehouseId = $hasExplicitWarehouse ? (int)$_GET['warehouse_id'] : 0;
 
 // Fetch approved / in-progress Sales Orders that have unfulfilled items
 $soQuery = $db->query("
@@ -33,13 +36,51 @@ $warehouses = $db->query("SELECT id, code, name, type FROM warehouses WHERE is_a
 if (empty($warehouses)) {
     $warehouses = $db->query("SELECT id, code, name, type FROM warehouses WHERE is_active = 1 ORDER BY id ASC")->fetchAll();
 }
-if ($selectedWarehouseId <= 0 && !empty($warehouses)) {
-    $selectedWarehouseId = (int)$warehouses[0]['id'];
+$validWarehouseIds = array_map('intval', array_column($warehouses, 'id'));
+if ($selectedWarehouseId > 0 && !in_array($selectedWarehouseId, $validWarehouseIds, true)) {
+    $selectedWarehouseId = 0;
 }
 
-// If SO is selected, fetch SO details & items with remaining quantities
+// Helper: hitung stok efektif (stock_balances & FEFO batch lolos QC non-expired jika ada batch) per item & gudang
+$getEffectiveWhStock = function (int $itemId, int $whId) use ($db): array {
+    $bal = InventoryService::getBalance($itemId, $whId, $db);
+    $qtyAvail = (float)($bal['qty_available'] ?? 0);
+
+    $stmtBAll = $db->prepare("SELECT COUNT(*) FROM product_batches WHERE item_id = :iid AND warehouse_id = :wid");
+    $stmtBAll->execute([':iid' => $itemId, ':wid' => $whId]);
+    $hasBatches = (int)$stmtBAll->fetchColumn() > 0;
+
+    $fefoQty = null;
+    $effective = $qtyAvail;
+    if ($hasBatches) {
+        $stmtBOk = $db->prepare("
+            SELECT COALESCE(SUM(current_qty), 0)
+            FROM product_batches
+            WHERE item_id = :iid AND warehouse_id = :wid
+              AND status = 'passed'
+              AND current_qty > 0
+              AND (expiry_date IS NULL OR expiry_date >= CURDATE())
+        ");
+        $stmtBOk->execute([':iid' => $itemId, ':wid' => $whId]);
+        $fefoQty = (float)$stmtBOk->fetchColumn();
+        $effective = min($qtyAvail, $fefoQty);
+    }
+
+    return [
+        'qty_available' => $qtyAvail,
+        'has_batches'   => $hasBatches,
+        'fefo_qty'      => $fefoQty,
+        'effective_qty' => max(0.0, $effective),
+    ];
+};
+
+// If SO is selected, fetch SO details, evaluate all barang_jadi warehouses, & recommend best warehouse
 $selectedSO = null;
 $soItems = [];
+$recommendedWarehouseId = !empty($warehouses) ? (int)$warehouses[0]['id'] : 0;
+$warehouseEvaluation = [];
+$itemAlternatives = [];
+
 if ($selectedSoId > 0) {
     $stmtSo = $db->prepare("
         SELECT so.*, c.name AS customer_name, c.code AS customer_code, c.address AS customer_address, c.phone AS customer_phone
@@ -51,21 +92,94 @@ if ($selectedSoId > 0) {
     $selectedSO = $stmtSo->fetch();
 
     if ($selectedSO) {
-        $stmtItems = $db->prepare("
-            SELECT soi.*, i.name AS item_name, i.code AS item_code, u.name AS unit_name,
-                   COALESCE(sb.qty_available, 0) AS stock_available
+        $stmtRawItems = $db->prepare("
+            SELECT soi.*, i.name AS item_name, i.code AS item_code, u.name AS unit_name
             FROM sales_order_items soi
             JOIN items i ON soi.item_id = i.id
             LEFT JOIN units u ON i.unit_id = u.id
-            LEFT JOIN stock_balances sb ON sb.item_id = i.id AND sb.warehouse_id = :wh_id
             WHERE soi.sales_order_id = :so_id AND (soi.qty_ordered - soi.qty_shipped) > 0
+            ORDER BY soi.id ASC
         ");
-        $stmtItems->execute([
-            ':so_id' => $selectedSoId,
-            ':wh_id' => $selectedWarehouseId,
-        ]);
-        $soItems = $stmtItems->fetchAll();
+        $stmtRawItems->execute([':so_id' => $selectedSoId]);
+        $rawSoItems = $stmtRawItems->fetchAll();
+
+        // Evaluate every active barang_jadi warehouse against this SO's items & remaining quantities
+        foreach ($warehouses as $wh) {
+            $whId = (int)$wh['id'];
+            $fullMatch = 0;
+            $totalFulfillable = 0.0;
+            $totalEffective = 0.0;
+
+            foreach ($rawSoItems as $rit) {
+                $rem = max(0.0, (float)$rit['qty_ordered'] - (float)$rit['qty_shipped']);
+                $stk = $getEffectiveWhStock((int)$rit['item_id'], $whId);
+                $eff = $stk['effective_qty'];
+                if ($eff >= $rem && $rem > 0) {
+                    $fullMatch++;
+                }
+                $totalFulfillable += min($rem, $eff);
+                $totalEffective += $eff;
+
+                if ($eff > 0) {
+                    $itemAlternatives[(int)$rit['item_id']][$whId] = [
+                        'warehouse_id'   => $whId,
+                        'warehouse_code' => $wh['code'],
+                        'warehouse_name' => $wh['name'],
+                        'effective_qty'  => $eff,
+                        'qty_available'  => $stk['qty_available'],
+                    ];
+                }
+            }
+
+            $warehouseEvaluation[$whId] = [
+                'warehouse_id'        => $whId,
+                'warehouse_code'      => $wh['code'],
+                'warehouse_name'      => $wh['name'],
+                'is_fully_sufficient' => (!empty($rawSoItems) && $fullMatch === count($rawSoItems)) ? 1 : 0,
+                'full_match_items'    => $fullMatch,
+                'total_fulfillable'   => $totalFulfillable,
+                'total_effective'     => $totalEffective,
+            ];
+        }
+
+        if (!empty($warehouseEvaluation)) {
+            $ranked = array_values($warehouseEvaluation);
+            usort($ranked, function ($a, $b) {
+                if ($a['is_fully_sufficient'] !== $b['is_fully_sufficient']) {
+                    return $b['is_fully_sufficient'] <=> $a['is_fully_sufficient'];
+                }
+                if ($a['full_match_items'] !== $b['full_match_items']) {
+                    return $b['full_match_items'] <=> $a['full_match_items'];
+                }
+                if (abs($a['total_fulfillable'] - $b['total_fulfillable']) > 0.0001) {
+                    return $b['total_fulfillable'] <=> $a['total_fulfillable'];
+                }
+                if (abs($a['total_effective'] - $b['total_effective']) > 0.0001) {
+                    return $b['total_effective'] <=> $a['total_effective'];
+                }
+                return $a['warehouse_id'] <=> $b['warehouse_id'];
+            });
+            $recommendedWarehouseId = (int)$ranked[0]['warehouse_id'];
+        }
+
+        if ($selectedWarehouseId <= 0) {
+            $selectedWarehouseId = $recommendedWarehouseId;
+        }
+
+        // Build $soItems with stock details for the selected warehouse
+        foreach ($rawSoItems as $rit) {
+            $stk = $getEffectiveWhStock((int)$rit['item_id'], $selectedWarehouseId);
+            $rit['stock_available'] = $stk['qty_available'];
+            $rit['effective_stock'] = $stk['effective_qty'];
+            $rit['has_batches']     = $stk['has_batches'];
+            $rit['fefo_qty']        = $stk['fefo_qty'];
+            $soItems[] = $rit;
+        }
     }
+}
+
+if ($selectedWarehouseId <= 0 && !empty($warehouses)) {
+    $selectedWarehouseId = (int)$warehouses[0]['id'];
 }
 
 // Handle Form Submission
@@ -175,7 +289,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // Check stock availability in selected warehouse & QC-passed non-expired FEFO batches
         $stockBalance = InventoryService::getBalance($origItem['item_id'], $warehouseId, $db);
         $availableStock = (float)$stockBalance['qty_available'];
-        if ($qtyShip > $availableStock) {
+        if ($qtyShip > $availableStock + 0.0001) {
             $errors[] = "Stok tidak mencukupi untuk {$origItem['item_name']} di gudang terpilih! Tersedia: {$availableStock}, dibutuhkan: {$qtyShip}.";
         }
 
@@ -306,11 +420,12 @@ include __DIR__ . '/../../includes/header.php';
         <h2 class="card-title">1. Pilih Sales Order & Gudang Pengeluaran</h2>
     </div>
     <div class="card-body">
-        <form action="index.php" method="GET" style="display: grid; grid-template-columns: 2fr 1fr auto; gap: 15px; align-items: flex-end;">
+        <form id="doFilterForm" action="index.php" method="GET" style="display: grid; grid-template-columns: 2fr 1fr auto; gap: 15px; align-items: flex-end;">
             <input type="hidden" name="page" value="receiving_sales/delivery_order_create">
+            <input type="hidden" name="auto_wh" id="autoWhInput" value="0">
             <div class="form-group" style="margin-bottom:0;">
                 <label>Sales Order (SO) Disetujui</label>
-                <select name="so_id" required>
+                <select name="so_id" id="soSelect" required>
                     <option value="">-- Pilih Sales Order yang Siap Dikirim --</option>
                     <?php foreach ($availableSOs as $aso): ?>
                         <option value="<?= $aso['id'] ?>" <?= $selectedSoId === (int)$aso['id'] ? 'selected' : '' ?>>
@@ -321,10 +436,21 @@ include __DIR__ . '/../../includes/header.php';
             </div>
             <div class="form-group" style="margin-bottom:0;">
                 <label>Gudang Pengeluaran</label>
-                <select name="warehouse_id">
+                <select name="warehouse_id" id="warehouseSelect">
                     <?php foreach ($warehouses as $wh): ?>
-                        <option value="<?= $wh['id'] ?>" <?= $selectedWarehouseId === (int)$wh['id'] ? 'selected' : '' ?>>
-                            <?= e($wh['name']) ?> (<?= e($wh['code']) ?>)
+                        <?php
+                            $wId = (int)$wh['id'];
+                            $wEval = $warehouseEvaluation[$wId] ?? null;
+                            $wSuffix = '';
+                            if ($selectedSO && $wEval) {
+                                if ($wId === $recommendedWarehouseId) {
+                                    $wSuffix .= ' [Rekomendasi]';
+                                }
+                                $wSuffix .= $wEval['is_fully_sufficient'] ? ' - Stok Cukup' : ($wEval['total_fulfillable'] > 0 ? ' - Stok Sebagian' : ' - Stok Kosong');
+                            }
+                        ?>
+                        <option value="<?= $wId ?>" <?= $selectedWarehouseId === $wId ? 'selected' : '' ?>>
+                            <?= e($wh['name']) ?> (<?= e($wh['code']) ?>)<?= e($wSuffix) ?>
                         </option>
                     <?php endforeach; ?>
                 </select>
@@ -333,8 +459,58 @@ include __DIR__ . '/../../includes/header.php';
                 <button type="submit" class="btn btn-primary" style="height: 42px;">Muat Item SO &rarr;</button>
             </div>
         </form>
+
+        <?php if ($selectedSO && !empty($warehouseEvaluation)): ?>
+            <?php
+                $recEval = $warehouseEvaluation[$recommendedWarehouseId] ?? null;
+                $selEval = $warehouseEvaluation[$selectedWarehouseId] ?? null;
+            ?>
+            <?php if ($recEval && $selectedWarehouseId === $recommendedWarehouseId): ?>
+                <div class="alert <?= $recEval['is_fully_sufficient'] ? 'alert-success' : 'alert-warning' ?>" style="margin-top: 15px; margin-bottom: 0;">
+                    <?php if ($recEval['is_fully_sufficient']): ?>
+                        <strong>Rekomendasi Gudang Otomatis:</strong> Sistem memilih <strong><?= e($recEval['warehouse_name']) ?> (<?= e($recEval['warehouse_code']) ?>)</strong> karena seluruh item SO memiliki stok efektif mencukupi.
+                    <?php elseif ($recEval['total_fulfillable'] > 0): ?>
+                        <strong>Peringatan Ketersediaan Stok:</strong> Tidak ada satu gudang barang jadi yang memiliki stok 100% mencukupi. Sistem memilih <strong><?= e($recEval['warehouse_name']) ?> (<?= e($recEval['warehouse_code']) ?>)</strong> sebagai gudang dengan ketersediaan stok tertinggi.
+                    <?php else: ?>
+                        <strong>Stok Kosong:</strong> Belum ada stok tersedia di gudang barang jadi mana pun untuk item pada Sales Order ini.
+                    <?php endif; ?>
+                </div>
+            <?php elseif ($recEval && $selEval && !$selEval['is_fully_sufficient'] && $recEval['total_fulfillable'] > $selEval['total_fulfillable']): ?>
+                <div class="alert alert-warning" style="margin-top: 15px; margin-bottom: 0; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                    <div>
+                        <strong>Stok di <?= e($selEval['warehouse_code']) ?> tidak mencukupi.</strong>
+                        Gudang rekomendasi <strong><?= e($recEval['warehouse_name']) ?> (<?= e($recEval['warehouse_code']) ?>)</strong> memiliki stok lebih lengkap untuk SO ini.
+                    </div>
+                    <a href="index.php?page=receiving_sales/delivery_order_create&so_id=<?= $selectedSoId ?>&warehouse_id=<?= $recommendedWarehouseId ?>" class="btn btn-sm btn-primary">
+                        Pindah ke <?= e($recEval['warehouse_code']) ?>
+                    </a>
+                </div>
+            <?php endif; ?>
+        <?php endif; ?>
     </div>
 </div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    var form = document.getElementById('doFilterForm');
+    var soSelect = document.getElementById('soSelect');
+    var whSelect = document.getElementById('warehouseSelect');
+    var autoWhInput = document.getElementById('autoWhInput');
+    if (!form || !soSelect || !whSelect || !autoWhInput) return;
+
+    soSelect.addEventListener('change', function () {
+        if (!soSelect.value) return;
+        autoWhInput.value = '1';
+        form.submit();
+    });
+
+    whSelect.addEventListener('change', function () {
+        if (!soSelect.value) return;
+        autoWhInput.value = '0';
+        form.submit();
+    });
+});
+</script>
 
 <?php if ($selectedSO): ?>
 <form action="index.php?page=receiving_sales/delivery_order_create&so_id=<?= $selectedSoId ?>&warehouse_id=<?= $selectedWarehouseId ?>" method="POST">
@@ -410,28 +586,51 @@ include __DIR__ . '/../../includes/header.php';
                         <?php else: ?>
                             <?php foreach ($soItems as $item): ?>
                                 <?php 
-                                    $remQty = (float)$item['qty_ordered'] - (float)$item['qty_shipped']; 
+                                    $remQty = max(0.0, (float)$item['qty_ordered'] - (float)$item['qty_shipped']); 
                                     $stock = (float)$item['stock_available'];
-                                    $defaultShip = min($remQty, $stock);
+                                    $effectiveStock = (float)($item['effective_stock'] ?? $stock);
+                                    $shortage = max(0.0, $remQty - $effectiveStock);
+                                    $defaultShip = max(0.0, min($remQty, $effectiveStock));
+                                    $unitLabel = $item['unit_name'] ?? 'unit';
+                                    $alts = array_filter(
+                                        $itemAlternatives[(int)$item['item_id']] ?? [],
+                                        fn($a) => (int)$a['warehouse_id'] !== $selectedWarehouseId && (float)$a['effective_qty'] > 0
+                                    );
                                 ?>
                                 <tr>
                                     <td>
                                         <strong><?= e($item['item_name']) ?></strong>
                                         <div class="text-muted" style="font-size: 11px;"><?= e($item['item_code']) ?></div>
                                     </td>
-                                    <td class="text-right"><?= formatNumber((float)$item['qty_ordered']) ?> <?= e($item['unit_name'] ?? 'unit') ?></td>
+                                    <td class="text-right"><?= formatNumber((float)$item['qty_ordered']) ?> <?= e($unitLabel) ?></td>
                                     <td class="text-right"><?= formatNumber((float)$item['qty_shipped']) ?></td>
                                     <td class="text-right" style="color: #0284c7; font-weight: 600;">
                                         <?= formatNumber($remQty) ?>
                                     </td>
-                                    <td class="text-right" style="color: <?= $stock < $remQty ? '#dc2626' : '#16a34a' ?>; font-weight: 600;">
-                                        <?= formatNumber($stock) ?>
-                                        <?php if ($stock < $remQty): ?>
-                                            <div style="font-size:10px; color:#dc2626;">(Stok Kurang)</div>
+                                    <td class="text-right" style="color: <?= $shortage > 0.0001 ? '#dc2626' : '#16a34a' ?>; font-weight: 600;">
+                                        <?= formatNumber($effectiveStock) ?> <?= e($unitLabel) ?>
+                                        <?php if (!empty($item['has_batches']) && $item['fefo_qty'] !== null && (float)$item['fefo_qty'] < $stock): ?>
+                                            <div style="font-size:10px; color:#64748b; font-weight:400;">
+                                                Total saldo: <?= formatNumber($stock) ?> (FEFO lolos QC: <?= formatNumber((float)$item['fefo_qty']) ?>)
+                                            </div>
+                                        <?php endif; ?>
+                                        <?php if ($shortage > 0.0001): ?>
+                                            <div style="font-size:11px; color:#dc2626;">Kekurangan: <?= formatNumber($shortage) ?> <?= e($unitLabel) ?></div>
+                                            <?php if (!empty($alts)): ?>
+                                                <div style="font-size:11px; color:#0369a1; font-weight:500; margin-top:3px;">
+                                                    Alternatif:
+                                                    <?php $altLinks = []; foreach ($alts as $alt): ?>
+                                                        <?php $altLinks[] = '<a href="index.php?page=receiving_sales/delivery_order_create&so_id=' . $selectedSoId . '&warehouse_id=' . (int)$alt['warehouse_id'] . '" style="color:#0369a1; text-decoration:underline;">' . e($alt['warehouse_code']) . ' (' . formatNumber((float)$alt['effective_qty']) . ')</a>'; ?>
+                                                    <?php endforeach; ?>
+                                                    <?= implode(', ', $altLinks) ?>
+                                                </div>
+                                            <?php else: ?>
+                                                <div style="font-size:10px; color:#991b1b; font-weight:400; margin-top:2px;">Tidak ada stok di gudang barang jadi lain.</div>
+                                            <?php endif; ?>
                                         <?php endif; ?>
                                     </td>
                                     <td>
-                                        <input type="number" step="0.01" min="0" max="<?= min($remQty, $stock) ?>" 
+                                        <input type="number" step="0.01" min="0" max="<?= $defaultShip ?>" 
                                                name="items[<?= $item['id'] ?>][qty]" 
                                                value="<?= $defaultShip > 0 ? $defaultShip : 0 ?>" 
                                                style="text-align: right; font-weight: 600;" required>
