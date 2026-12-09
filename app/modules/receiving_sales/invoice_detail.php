@@ -331,7 +331,7 @@ include __DIR__ . '/../../includes/header.php';
                 <div>
                     <div class="text-muted" style="font-size:12px;">Tanggal &amp; Termin</div>
                     <div>Tgl Faktur: <strong><?= formatDate($invoice['invoice_date']) ?></strong></div>
-                    <div>Jatuh Tempo: <strong style="color: <?= (strtotime($displayDueDate) < time() && (float)$invoice['balance'] > 0) ? '#dc2626' : '#0f172a' ?>;"><?= formatDate($displayDueDate) ?></strong></div>
+                    <div>Jatuh Tempo: <strong style="color: <?= (substr((string)$displayDueDate, 0, 10) < date('Y-m-d') && (float)$invoice['balance'] > 0) ? '#dc2626' : '#0f172a' ?>;"><?= formatDate($displayDueDate) ?></strong></div>
                     <div>Termin: Net <?= $termsDays ?> Hari</div>
                     <div>Dibuat oleh: <?= e($invoice['creator_name'] ?: 'Sistem') ?></div>
                 </div>

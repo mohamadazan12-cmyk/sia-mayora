@@ -4,8 +4,6 @@
  * Dipakai oleh role: karyawan, atasan, payroll, akuntansi, umum_it
  */
 
-date_default_timezone_set('Asia/Jakarta');
-
 $pageTitle = 'Dashboard';
 $breadcrumbCategory = 'Layanan Saya';
 

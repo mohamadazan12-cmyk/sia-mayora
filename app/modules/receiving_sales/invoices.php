@@ -185,7 +185,7 @@ include __DIR__ . '/../../includes/header.php';
                             <td><?= formatDate($inv['invoice_date']) ?></td>
                             <td>
                                 <?php 
-                                    $isOverdue = (strtotime($inv['due_date']) < time()) && ((float)$inv['balance'] > 0);
+                                    $isOverdue = (substr((string)$inv['due_date'], 0, 10) < date('Y-m-d')) && ((float)$inv['balance'] > 0);
                                 ?>
                                 <span style="<?= $isOverdue ? 'color:#dc2626; font-weight:600;' : '' ?>">
                                     <?= formatDate($inv['due_date']) ?>

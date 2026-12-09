@@ -4,6 +4,8 @@
  * Sistem Informasi Operasional Manufaktur dan Distribusi
  */
 
+require_once __DIR__ . '/timezone.php';
+
 // Load .env file if exists
 function loadEnv($path) {
     if (!file_exists($path)) {
@@ -79,6 +81,7 @@ function getDbConnection() {
         try {
             $dsn = "mysql:host={$host};port={$port};dbname={$dbname};charset=utf8mb4";
             $pdo = new PDO($dsn, $user, $pass, $options);
+            $pdo->exec("SET time_zone = '" . APP_MYSQL_TIMEZONE . "'");
             return $pdo;
         } catch (PDOException $e) {
             $lastException = $e;

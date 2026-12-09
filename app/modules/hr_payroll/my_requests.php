@@ -4,8 +4,6 @@
  * Karyawan (termasuk HR) hanya dapat mengajukan untuk dirinya sendiri.
  */
 
-date_default_timezone_set('Asia/Jakarta');
-
 $pageTitle = 'Pengajuan Cuti & Lembur Saya';
 $breadcrumbCategory = 'Layanan Saya';
 

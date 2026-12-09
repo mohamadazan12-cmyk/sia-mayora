@@ -15,31 +15,112 @@ function e($value) {
 }
 
 /**
- * Format date for display: DD-MM-YYYY
+ * Parse a date or datetime string in Asia/Jakarta without double conversion.
  */
-function formatDate($date) {
-    if (empty($date) || $date === '0000-00-00') {
-        return '-';
+function parseAppDateTime($value, $dateOnly = false) {
+    if (empty($value) || $value === '0000-00-00' || $value === '0000-00-00 00:00:00') {
+        return null;
     }
-    $timestamp = strtotime($date);
-    if (!$timestamp) {
-        return e($date);
+    $raw = trim((string)$value);
+    $tz = function_exists('getAppTimezone') ? getAppTimezone() : new DateTimeZone('Asia/Jakarta');
+
+    if ($dateOnly && preg_match('/^(\d{4})-(\d{2})-(\d{2})/', $raw, $m)) {
+        $dt = DateTimeImmutable::createFromFormat('!Y-m-d', "{$m[1]}-{$m[2]}-{$m[3]}", $tz);
+        if ($dt !== false) {
+            return $dt;
+        }
     }
-    return date('d-m-Y', $timestamp);
+
+    foreach (['Y-m-d H:i:s', 'Y-m-d H:i', 'Y-m-d'] as $fmt) {
+        $dt = DateTimeImmutable::createFromFormat($fmt, $raw, $tz);
+        if ($dt !== false) {
+            return $dt;
+        }
+    }
+
+    try {
+        return new DateTimeImmutable($raw, $tz);
+    } catch (Throwable $e) {
+        return null;
+    }
 }
 
 /**
- * Format date and time: DD-MM-YYYY HH:ii
+ * Format date for display: DD/MM/YYYY
  */
-function formatDateTime($datetime) {
-    if (empty($datetime) || $datetime === '0000-00-00 00:00:00') {
+function formatDate($date) {
+    if (empty($date) || $date === '0000-00-00' || $date === '0000-00-00 00:00:00') {
         return '-';
     }
-    $timestamp = strtotime($datetime);
-    if (!$timestamp) {
+    $dt = parseAppDateTime($date, true);
+    if ($dt === null) {
+        return e($date);
+    }
+    return $dt->format('d/m/Y');
+}
+
+/**
+ * Format date in Indonesian long format: 9 Desember 2026
+ */
+function formatDateLong($date, $withDay = false) {
+    if (empty($date) || $date === '0000-00-00' || $date === '0000-00-00 00:00:00') {
+        return '-';
+    }
+    $dt = parseAppDateTime($date, true);
+    if ($dt === null) {
+        return e($date);
+    }
+    $days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+    $months = ['', 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+    $formatted = $dt->format('j') . ' ' . ($months[(int)$dt->format('n')] ?? $dt->format('F')) . ' ' . $dt->format('Y');
+    if ($withDay) {
+        $formatted = ($days[(int)$dt->format('w')] ?? '') . ', ' . $formatted;
+    }
+    return $formatted;
+}
+
+/**
+ * Format time in 24-hour format: HH:mm:ss
+ */
+function formatTime($time) {
+    if (empty($time) || $time === '00:00:00') {
+        return $time === '00:00:00' ? '00:00:00' : '-';
+    }
+    $raw = trim((string)$time);
+    if (preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $raw)) {
+        return strlen($raw) === 5 ? $raw . ':00' : $raw;
+    }
+    $dt = parseAppDateTime($raw, false);
+    if ($dt === null) {
+        return e($time);
+    }
+    return $dt->format('H:i:s');
+}
+
+/**
+ * Format date and time for activity timestamps: DD/MM/YYYY HH:mm:ss WIB
+ */
+function formatDateTime($datetime, $withTimezoneLabel = true) {
+    if (empty($datetime) || $datetime === '0000-00-00' || $datetime === '0000-00-00 00:00:00') {
+        return '-';
+    }
+    $dt = parseAppDateTime($datetime, false);
+    if ($dt === null) {
         return e($datetime);
     }
-    return date('d-m-Y H:i', $timestamp);
+    $label = defined('APP_TIMEZONE_LABEL') ? APP_TIMEZONE_LABEL : 'WIB';
+    return $dt->format('d/m/Y H:i:s') . ($withTimezoneLabel ? ' ' . $label : '');
+}
+
+/**
+ * Current operational date/datetime helpers in WIB
+ */
+function todayWib() {
+    return date('Y-m-d');
+}
+
+function nowWib() {
+    return date('Y-m-d H:i:s');
 }
 
 /**

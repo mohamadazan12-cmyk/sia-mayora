@@ -128,7 +128,7 @@ include __DIR__ . '/../../includes/header.php';
         <div style="text-align:right;">
             <h3 style="margin:0; font-size:16px;"><?= e($activeSlip['slip_number']) ?></h3>
             <div>Periode: <strong><?= e($activeSlip['period_code']) ?> (Bulan <?= $activeSlip['period_month'] ?>/<?= $activeSlip['period_year'] ?>)</strong></div>
-            <div style="font-size:11px;">Tanggal Cetak: <?= date('d-m-Y H:i') ?></div>
+            <div style="font-size:11px;">Tanggal Cetak: <?= formatDateTime(date('Y-m-d H:i:s')) ?></div>
         </div>
     </div>
 

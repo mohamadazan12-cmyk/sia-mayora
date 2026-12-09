@@ -4,8 +4,6 @@
  * Karyawan mencatat presensi masuk/pulang untuk dirinya sendiri.
  */
 
-date_default_timezone_set('Asia/Jakarta');
-
 $pageTitle = 'Presensi Saya';
 $breadcrumbCategory = 'Layanan Saya';
 
@@ -148,7 +146,7 @@ include __DIR__ . '/../../includes/header.php';
     <div class="card">
         <div class="card-body">
             <div class="text-muted" style="font-size:13px;"><?= e($todayLabel) ?></div>
-            <div id="my-clock" style="font-size:44px; font-weight:700; line-height:1.2;"><?= date('H:i') ?></div>
+            <div id="my-clock" style="font-size:38px; font-weight:700; line-height:1.2;"><?= date('H:i:s') ?> WIB</div>
             <div class="text-muted" style="font-size:12px; margin-bottom:12px;">
                 <?php if ($todayRec && !empty($todayRec['check_in'])): ?>
                     Masuk <?= e(substr($todayRec['check_in'], 0, 5)) ?>
@@ -223,7 +221,7 @@ include __DIR__ . '/../../includes/header.php';
     var el = document.getElementById('my-clock');
     function tick() {
         var d = new Date(Date.now() + offset);
-        el.textContent = d.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hour12: false }).replace('.', ':');
+        el.textContent = d.toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).replace(/\./g, ':') + ' WIB';
     }
     tick();
     setInterval(tick, 1000);
