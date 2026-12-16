@@ -9,6 +9,7 @@ $breadcrumbCategory = 'Layanan Saya';
 
 $db = getDbConnection();
 $user = currentUser();
+require_once __DIR__ . '/../../includes/document_pdf.php';
 $myEmpId = currentEmployeeId();
 
 if (!$myEmpId) {
@@ -113,7 +114,7 @@ include __DIR__ . '/../../includes/header.php';
                     <?php endforeach; ?>
                 </select>
             </form>
-            <button type="button" class="btn btn-primary" onclick="window.print()">Cetak / Simpan PDF</button>
+            <?= docPdfButton('payslip', (int)$slip['id'], 'Cetak Slip A4', 'btn btn-primary') ?>
         </div>
     </div>
 

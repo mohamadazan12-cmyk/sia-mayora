@@ -71,6 +71,90 @@ class InventoryService {
         ];
     }
 
+    /** Read usable stock by item and material warehouse, using the same rules as FEFO. */
+    public static function materialAvailability(PDO $db, array $warehouseIds, string $date): array {
+        $warehouseIds = array_values(array_unique(array_map('intval', $warehouseIds)));
+        if (!$warehouseIds) return [];
+        $placeholders = implode(',', array_fill(0, count($warehouseIds), '?'));
+        $stmt = $db->prepare("
+            SELECT sb.item_id, sb.warehouse_id,
+                   GREATEST(0, sb.qty_available - COALESCE(l.unusable, 0)) AS usable
+            FROM stock_balances sb
+            LEFT JOIN (
+                SELECT item_id, warehouse_id,
+                       SUM(CASE WHEN status = 'passed' AND expiry_date >= ? THEN 0 ELSE current_qty END) AS unusable
+                FROM product_batches
+                WHERE current_qty > 0 AND warehouse_id IN ({$placeholders})
+                  AND goods_receipt_id IS NOT NULL
+                GROUP BY item_id, warehouse_id
+            ) l ON l.item_id = sb.item_id AND l.warehouse_id = sb.warehouse_id
+            WHERE sb.warehouse_id IN ({$placeholders})
+        ");
+        $stmt->execute(array_merge([$date], $warehouseIds, $warehouseIds));
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /** Caller must keep the issue, stock movements and lot changes in one transaction. */
+    public static function planMaterialIssue(PDO $db, int $itemId, int $warehouseId, float $qty, string $date, string $lot = ''): array {
+        if (!$db->inTransaction()) throw new LogicException('Alokasi lot memerlukan transaksi.');
+        if (!is_finite($qty) || $qty < 0.01 || abs($qty - round($qty, 2)) > 0.000001) {
+            throw new InvalidArgumentException('Kuantitas pengeluaran harus positif dan maksimal dua angka desimal.');
+        }
+        $date = max($date, date('Y-m-d'));
+        $balance = self::getBalanceForUpdate($itemId, $warehouseId, $db);
+        $stmt = $db->prepare("
+            SELECT pb.id, pb.current_qty, pb.status, pb.expiry_date,
+                   COALESCE(NULLIF(gri.batch_number, ''), pb.batch_number) AS lot_batch
+            FROM product_batches pb
+            LEFT JOIN goods_receipt_items gri ON gri.id = pb.goods_receipt_item_id
+            WHERE pb.item_id = :item AND pb.warehouse_id = :warehouse AND pb.current_qty > 0
+              AND pb.goods_receipt_id IS NOT NULL
+            ORDER BY pb.expiry_date, pb.id FOR UPDATE
+        ");
+        $stmt->execute([':item' => $itemId, ':warehouse' => $warehouseId]);
+        $batches = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        $remaining = (int)round($qty * 100);
+        $physical = (int)round($balance['qty_available'] * 100);
+        $tracked = 0;
+        $unusable = 0;
+        $eligible = [];
+        foreach ($batches as $batch) {
+            $units = (int)round($batch['current_qty'] * 100);
+            $tracked += $units;
+            if ($batch['status'] !== 'passed' || $batch['expiry_date'] < $date) {
+                $unusable += $units;
+            } elseif ($lot === '' || strcasecmp($batch['lot_batch'], $lot) === 0) {
+                $batch['units'] = $units;
+                $eligible[] = $batch;
+            }
+        }
+        $usable = max(0, $physical - $unusable);
+        if ($remaining > $usable) {
+            throw new RuntimeException('Stok layak pakai tidak mencukupi untuk item ' . $itemId . ' di gudang SPK. Tersedia: ' . ($usable / 100) . '.');
+        }
+        $allocation = [];
+        foreach ($eligible as $batch) {
+            $take = min($remaining, $batch['units']);
+            $allocation[] = ['batch_id' => (int)$batch['id'], 'lot_batch' => $batch['lot_batch'], 'qty' => $take / 100];
+            $remaining -= $take;
+            if ($remaining === 0) return $allocation;
+        }
+        // Existing unlotted stock remains available only when no specific lot was requested.
+        if ($lot === '' && $remaining <= max(0, $physical - $tracked)) {
+            $allocation[] = ['batch_id' => null, 'lot_batch' => null, 'qty' => $remaining / 100];
+            return $allocation;
+        }
+        throw new RuntimeException('Lot tidak tersedia, kedaluwarsa, belum lolos QC, berbeda gudang, atau kuantitasnya tidak mencukupi.');
+    }
+
+    public static function applyMaterialLot(PDO $db, ?int $batchId, float $delta): void {
+        if ($batchId === null) return;
+        if (!$db->inTransaction()) throw new LogicException('Pembaruan lot memerlukan transaksi.');
+        $stmt = $db->prepare('UPDATE product_batches SET current_qty = current_qty + ? WHERE id = ? AND current_qty + ? BETWEEN 0 AND initial_qty');
+        $stmt->execute([$delta, $batchId, $delta]);
+        if ($stmt->rowCount() !== 1) throw new RuntimeException('Kuantitas lot tidak dapat diperbarui.');
+    }
+
     /**
      * Add stock (Penerimaan barang dari supplier, hasil produksi lolos QC, retur barang)
      */

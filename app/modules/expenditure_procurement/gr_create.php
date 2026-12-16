@@ -4,6 +4,8 @@
  * Sistem Informasi Operasional Manufaktur dan Distribusi
  */
 
+require_once __DIR__ . '/gr_lots.php';
+
 $pageTitle = 'Catat Penerimaan Barang (GR)';
 $breadcrumbCategory = 'Pengeluaran';
 
@@ -131,7 +133,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_gr'])) {
     $qtyAccepted  = $_POST['qty_accepted'] ?? [];
     $qtyRejected  = $_POST['qty_rejected'] ?? [];
     $qcNotes      = $_POST['item_notes'] ?? [];
+    $batchNumbers = $_POST['batch_number'] ?? [];
+    $expiryDates  = $_POST['expiry_date'] ?? [];
 
+    if (!is_array($batchNumbers) || !is_array($expiryDates)) {
+        $errors[] = 'Data nomor lot/batch atau tanggal kedaluwarsa tidak valid.';
+        $batchNumbers = [];
+        $expiryDates = [];
+    }
     if (!$selectedPo) {
         $errors[] = 'Silakan pilih Purchase Order (PO) yang valid terlebih dahulu.';
     }
@@ -166,6 +175,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_gr'])) {
         $n    = trim($qcNotes[$idx] ?? '');
 
         if ($qRec > 0) {
+            $batchNumber = $batchNumbers[$idx] ?? '';
+            $expiryDate = $expiryDates[$idx] ?? '';
+            $rowNumber = $idx + 1;
+            if (!is_string($batchNumber) || mb_strlen(trim($batchNumber), 'UTF-8') > 100) {
+                $errors[] = "Nomor lot/batch pada baris {$rowNumber} harus berupa teks maksimal 100 karakter.";
+                continue;
+            }
+            if (!is_string($expiryDate) || ($expiryDate !== '' && (
+                !preg_match('/^([0-9]{4})-([0-9]{2})-([0-9]{2})$/D', $expiryDate, $dateParts)
+                || (int)$dateParts[1] < 1000
+                || !checkdate((int)$dateParts[2], (int)$dateParts[3], (int)$dateParts[1])
+            ))) {
+                $errors[] = "Tanggal kedaluwarsa pada baris {$rowNumber} tidak valid.";
+                continue;
+            }
+            $batchNumber = trim($batchNumber);
+            if (($batchNumber === '') !== ($expiryDate === '')) {
+                $errors[] = "Isi nomor lot/batch dan tanggal kedaluwarsa bersamaan pada baris {$rowNumber}.";
+                continue;
+            }
+
             // Check remaining PO quantity
             $stmtRem = $db->prepare("SELECT qty_ordered, qty_received FROM purchase_order_items WHERE id = :id");
             $stmtRem->execute([':id' => $poiId]);
@@ -191,6 +221,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_gr'])) {
                 'qty_received' => $qRec,
                 'qty_accepted' => $qAcc,
                 'qty_rejected' => $qRej,
+                'batch_number' => $batchNumber !== '' ? $batchNumber : null,
+                'expiry_date'  => $expiryDate !== '' ? $expiryDate : null,
                 'notes'        => $n,
             ];
         }
@@ -203,6 +235,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_gr'])) {
     if (empty($errors)) {
         $db->beginTransaction();
         try {
+            $stockLines = array_filter($validLines, static fn(array $line): bool => $line['qty_accepted'] > 0);
+            lockGoodsReceiptBalances($db, $warehouseId, array_column($stockLines, 'item_id'));
+
             $grNumber = generateDocNumber('GR', 'goods_receipts', 'gr_number');
             $status = ($totalRejected > 0 && $totalAccepted > 0) ? 'partially_accepted' : ($totalRejected > 0 ? 'rejected' : 'accepted');
 
@@ -229,9 +264,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_gr'])) {
             // Insert GR items and update stock & PO items
             $stmtGri = $db->prepare("
                 INSERT INTO goods_receipt_items 
-                (goods_receipt_id, purchase_order_item_id, item_id, qty_received, qty_accepted, qty_rejected, notes)
-                VALUES 
-                (:gr_id, :poi_id, :item_id, :qty_rec, :qty_acc, :qty_rej, :notes)
+                (goods_receipt_id, purchase_order_item_id, item_id, qty_received, qty_accepted, qty_rejected, batch_number, expiry_date, notes)
+                VALUES
+                (:gr_id, :poi_id, :item_id, :qty_rec, :qty_acc, :qty_rej, :batch_number, :expiry_date, :notes)
             ");
 
             $stmtUpdPoi = $db->prepare("
@@ -248,8 +283,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_gr'])) {
                     ':qty_rec' => $vl['qty_received'],
                     ':qty_acc' => $vl['qty_accepted'],
                     ':qty_rej' => $vl['qty_rejected'],
+                    ':batch_number' => $vl['batch_number'],
+                    ':expiry_date'  => $vl['expiry_date'],
                     ':notes'   => $vl['notes'],
                 ]);
+                $grItemId = (int)$db->lastInsertId();
 
                 // Update PO item fulfilled qty with accepted qty
                 $stmtUpdPoi->execute([
@@ -270,6 +308,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_gr'])) {
                         $user['id'],
                         $db
                     );
+                    recordGoodsReceiptLot($db, [
+                        'id'           => $grId,
+                        'warehouse_id' => $warehouseId,
+                        'supplier_id'  => $selectedPo['supplier_id'],
+                        'receipt_date' => $receiptDate,
+                    ], $vl + ['id' => $grItemId], $vl['qty_accepted']);
                 }
             }
 
@@ -399,7 +443,7 @@ include __DIR__ . '/../../includes/header.php';
                     <div class="col-md-4">
                         <div class="form-group">
                             <label class="form-label required">Tanggal Penerimaan Fisik</label>
-                            <input type="date" name="receipt_date" class="form-control" value="<?= date('Y-m-d') ?>" required>
+                            <input type="date" name="receipt_date" class="form-control" value="<?= e($receiptDate ?? date('Y-m-d')) ?>" required>
                         </div>
                     </div>
                     <div class="col-md-4">
@@ -431,6 +475,8 @@ include __DIR__ . '/../../includes/header.php';
                             <th class="text-right" style="width: 140px;">Kuantitas Datang</th>
                             <th class="text-right" style="width: 140px; color: var(--success);">Diterima (Lolos)</th>
                             <th class="text-right" style="width: 140px; color: var(--danger);">Ditolak (Cacat)</th>
+                            <th>Nomor Lot/Batch</th>
+                            <th>Tanggal Kedaluwarsa</th>
                             <th style="width: 200px;">Catatan QC / Temuan</th>
                         </tr>
                     </thead>
@@ -457,6 +503,12 @@ include __DIR__ . '/../../includes/header.php';
                                     <input type="text" name="qty_rejected[]" class="form-control text-right" style="border-color: var(--danger-border);" value="0">
                                 </td>
                                 <td>
+                                    <input type="text" name="batch_number[]" maxlength="100" class="form-control" aria-label="Nomor lot/batch <?= e($it['item_code']) ?>" value="<?= e(is_string($batchNumbers[$idx] ?? null) ? $batchNumbers[$idx] : '') ?>">
+                                </td>
+                                <td>
+                                    <input type="date" name="expiry_date[]" class="form-control" aria-label="Tanggal kedaluwarsa <?= e($it['item_code']) ?>" value="<?= e(is_string($expiryDates[$idx] ?? null) ? $expiryDates[$idx] : '') ?>">
+                                </td>
+                                <td>
                                     <input type="text" name="item_notes[]" class="form-control" placeholder="Contoh: Kondisi baik, lulus uji">
                                 </td>
                             </tr>
@@ -466,7 +518,7 @@ include __DIR__ . '/../../includes/header.php';
             </div>
             <div class="card-footer" style="display: flex; justify-content: space-between; align-items: center;">
                 <span class="form-text" style="color: var(--text-muted); font-size: 12px;">
-                    ℹ️ <em>Barang yang ditolak (rejected) tidak akan menambah stok persediaan gudang.</em>
+                    ℹ️ <em>Barang yang ditolak tidak menambah stok. Untuk pelacakan lot, isi nomor lot/batch dan tanggal kedaluwarsa bersamaan.</em>
                 </span>
                 <button type="submit" name="submit_gr" value="1" class="btn btn-success">
                     ✓ Simpan Penerimaan Barang & Perbarui Stok

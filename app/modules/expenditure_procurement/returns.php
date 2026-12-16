@@ -711,6 +711,12 @@ if ($canCreate && count($rejectedCandidates) > 0) {
 $printId = (int)($_GET['print_id'] ?? 0);
 $printMemo = null;
 if ($printId > 0) {
+    require_once __DIR__ . '/../../includes/document_pdf.php';
+    $printDocumentUrl = 'index.php?page=documents/pdf&type=debit_memo&id=' . $printId . '&auto=1';
+    header('Location: ' . $printDocumentUrl);
+    exit;
+}
+if ($printId > 0) {
     $stmtPrint = $db->prepare("
         SELECT dm.*, s.name AS supplier_name, s.code AS supplier_code, s.address AS supplier_address,
                si.invoice_number AS linked_invoice_number, gr.gr_number AS linked_gr_number, po.po_number AS linked_po_number,

@@ -4,6 +4,8 @@
  * Sistem Informasi Operasional Manufaktur dan Distribusi
  */
 
+require_once __DIR__ . '/gr_lots.php';
+
 $pageTitle = 'Detail Penerimaan Barang';
 $breadcrumbCategory = 'Pengeluaran';
 
@@ -76,10 +78,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $postedItems = $_POST['items'] ?? [];
 
             $db->beginTransaction();
+            $stmtLockGr = $db->prepare('SELECT status FROM goods_receipts WHERE id = ? FOR UPDATE');
+            $stmtLockGr->execute([$grId]);
+            if (!in_array($stmtLockGr->fetchColumn(), ['inspecting', 'draft'], true)) {
+                throw new RuntimeException('Status Penerimaan Barang sudah berubah. Muat ulang halaman sebelum mencatat QC.');
+            }
+            $stmtItems->execute([':gr_id' => $grId]);
+            $items = $stmtItems->fetchAll();
 
             $totalAccepted = 0;
             $totalRejected = 0;
             $totalReceived = 0;
+            $stockItemIds = [];
 
             foreach ($items as $it) {
                 $p = $postedItems[$it['id']] ?? [];
@@ -97,6 +107,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $totalAccepted += $acc;
                 $totalRejected += $rej;
                 $totalReceived += (float)$it['qty_received'];
+                if ($acc > 0) {
+                    $stockItemIds[] = $it['item_id'];
+                }
             }
 
             // Tentukan status GR baru berdasarkan kuantitas & pilihan
@@ -109,6 +122,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } else {
                 $newGrStatus = ($decision === 'rejected') ? 'rejected' : 'accepted';
                 $qcResult    = ($newGrStatus === 'rejected') ? 'fail' : 'pass';
+            }
+
+            if ($newGrStatus !== 'rejected') {
+                lockGoodsReceiptBalances($db, (int)$gr['warehouse_id'], $stockItemIds);
             }
 
             // Catat atau perbarui dokumen qc_inspections
@@ -204,6 +221,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $user['id'],
                         $db
                     );
+                    recordGoodsReceiptLot($db, $gr, $it, $acc, (int)$qcId);
                 }
 
                 // Update progres PO items jika relevan
@@ -286,11 +304,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             $db->beginTransaction();
+            $stmtLockGr = $db->prepare('SELECT status FROM goods_receipts WHERE id = ? FOR UPDATE');
+            $stmtLockGr->execute([$grId]);
+            if ($stmtLockGr->fetchColumn() !== $gr['status']) {
+                throw new RuntimeException('Status Penerimaan Barang sudah berubah. Muat ulang halaman sebelum membatalkan.');
+            }
+            $stockLines = array_filter($items, static fn(array $line): bool => (float)$line['qty_accepted'] > 0);
+            lockGoodsReceiptBalances($db, (int)$gr['warehouse_id'], array_column($stockLines, 'item_id'));
 
             // Revert inventory stock for accepted items
             foreach ($items as $it) {
                 $qtyAcc = (float)$it['qty_accepted'];
                 if ($qtyAcc > 0) {
+                    reverseGoodsReceiptLot($db, (int)$it['id']);
                     InventoryService::reduceStock(
                         $it['item_id'],
                         $gr['warehouse_id'],
@@ -373,6 +399,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+require_once __DIR__ . '/../../includes/document_pdf.php';
 include __DIR__ . '/../../includes/header.php';
 $canProcessSupplierInvoice = hasRole(['admin', 'Administrator', 'finance', 'Petugas Keuangan / Finance', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'purchasing', 'pembelian', 'Petugas Pembelian']);
 ?>
@@ -384,6 +411,7 @@ $canProcessSupplierInvoice = hasRole(['admin', 'Administrator', 'finance', 'Petu
     </div>
     <div class="page-actions" style="display: flex; gap: 8px; flex-wrap: wrap;">
         <a href="index.php?page=expenditure_procurement/gr" class="btn btn-secondary">&laquo; Kembali</a>
+        <?= docPdfButton('goods_receipt', (int)$gr['id']) ?>
 
         <?php if (in_array($gr['status'], ['inspecting', 'draft']) && in_array($user['role_code'] ?? '', ['admin', 'qc', 'manager'])): ?>
             <button type="button" class="btn btn-primary" onclick="openQcModal();" style="background: #EE2726; border-color: #EE2726; font-weight: 700;">
@@ -448,6 +476,8 @@ $canProcessSupplierInvoice = hasRole(['admin', 'Administrator', 'finance', 'Petu
                     <th class="text-right" style="color: var(--success);">Diterima (Stok Masuk)</th>
                     <th class="text-right" style="color: var(--danger);">Ditolak (Reject)</th>
                     <th>Satuan</th>
+                    <th>Nomor Lot/Batch</th>
+                    <th>Tanggal Kedaluwarsa</th>
                     <th>Catatan Kondisi / QC</th>
                 </tr>
             </thead>
@@ -465,6 +495,8 @@ $canProcessSupplierInvoice = hasRole(['admin', 'Administrator', 'finance', 'Petu
                             <?= formatNumber($it['qty_rejected']) ?>
                         </td>
                         <td><?= e($it['unit_name']) ?></td>
+                        <td><?= ($it['batch_number'] ?? '') !== '' ? e($it['batch_number']) : '-' ?></td>
+                        <td><?= !empty($it['expiry_date']) && $it['expiry_date'] !== '0000-00-00' ? e(formatDate($it['expiry_date'])) : '-' ?></td>
                         <td><?= e($it['notes'] ?: 'Baik / Sesuai') ?></td>
                     </tr>
                 <?php endforeach; ?>

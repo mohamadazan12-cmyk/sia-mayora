@@ -330,6 +330,13 @@ function enforcePageAccess($page) {
     $module = $parts[0] ?? '';
     $subpage = $parts[1] ?? '';
 
+    // The document route performs its own per-type authorization check. Allow routing
+    // here for authenticated roles, but never grant data access from this router exception.
+    if ($module === 'documents') {
+        if ($subpage === 'pdf') return true;
+        denyAccess($page, 'Rute dokumen tidak dikenal.');
+    }
+
     // 1. Dashboard Routing Access
     if ($module === 'dashboard') {
         if (empty($subpage)) {

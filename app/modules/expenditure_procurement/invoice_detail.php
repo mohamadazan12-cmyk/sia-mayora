@@ -315,6 +315,7 @@ foreach ($journals as &$jv) {
 }
 unset($jv);
 
+require_once __DIR__ . '/../../includes/document_pdf.php';
 include __DIR__ . '/../../includes/header.php';
 ?>
 
@@ -332,6 +333,7 @@ include __DIR__ . '/../../includes/header.php';
     </div>
     <div class="page-actions" style="display: flex; gap: 8px; flex-wrap: wrap;">
         <a href="index.php?page=expenditure_procurement/invoices" class="btn btn-secondary">&laquo; Kembali</a>
+        <?= docPdfButton('supplier_invoice', (int)$inv['id']) ?>
         
         <?php if (in_array($inv['status'], ['verified', 'matched', 'partially_paid'], true) && $computedBalance > 0.01): ?>
             <a href="index.php?page=expenditure_procurement/payment_create&invoice_id=<?= $inv['id'] ?>" class="btn btn-success">

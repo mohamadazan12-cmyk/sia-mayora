@@ -11,6 +11,7 @@ require_once __DIR__ . '/../../includes/csrf.php';
 require_once __DIR__ . '/../../services/inventory_service.php';
 require_once __DIR__ . '/../../services/journal_service.php';
 require_once __DIR__ . '/../../services/notification_service.php';
+require_once __DIR__ . '/../../includes/document_pdf.php';
 
 requireLogin();
 enforcePageAccess('production/material_requisitions');
@@ -129,74 +130,119 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $db->beginTransaction();
         try {
-            $mr = $db->query("SELECT mr.*, pdo.po_number, pdo.product_item_id, pdo.warehouse_material_id 
-                FROM material_requisitions mr 
-                JOIN production_orders pdo ON mr.production_order_id = pdo.id 
-                WHERE mr.id = $mrId")->fetch(PDO::FETCH_ASSOC);
+            $stmtMr = $db->prepare("SELECT * FROM material_requisitions WHERE id = ? FOR UPDATE");
+            $stmtMr->execute([$mrId]);
+            $mr = $stmtMr->fetch(PDO::FETCH_ASSOC);
+            if (!$mr || !in_array($mr['status'], ['submitted', 'approved'], true)) {
+                throw new Exception('Permintaan Bahan (MR) tidak valid atau tidak dapat dikeluarkan.');
+            }
 
-            if (!$mr) throw new Exception('Data Permintaan Bahan (MR) tidak ditemukan.');
-            if ($mr['status'] === 'issued') throw new Exception('Material Requisition sudah dikeluarkan sebelumnya.');
+            $stmtOrder = $db->prepare("SELECT po_number, status FROM production_orders WHERE id = ? FOR UPDATE");
+            $stmtOrder->execute([$mr['production_order_id']]);
+            $order = $stmtOrder->fetch(PDO::FETCH_ASSOC);
+            if (!$order || !in_array($order['status'], ['approved', 'waiting_material', 'in_progress'], true)) {
+                throw new Exception('Status SPK tidak valid untuk pengeluaran bahan.');
+            }
+            $mr['po_number'] = $order['po_number'];
+            $whId = (int)$mr['warehouse_id'];
+            $stmtWh = $db->prepare("SELECT is_active FROM warehouses WHERE id = ?");
+            $stmtWh->execute([$whId]);
+            if (!(int)$stmtWh->fetchColumn()) {
+                throw new Exception('Gudang asal bahan sedang berstatus non-aktif.');
+            }
 
-            $mrItems = $db->query("SELECT mri.*, i.name as item_name, i.cost_price 
-                FROM material_requisition_items mri 
-                JOIN items i ON mri.item_id = i.id 
-                WHERE mri.material_requisition_id = $mrId")->fetchAll(PDO::FETCH_ASSOC);
+            $stmtMrItems = $db->prepare("SELECT * FROM material_requisition_items
+                WHERE material_requisition_id = ? ORDER BY item_id, id FOR UPDATE");
+            $stmtMrItems->execute([$mrId]);
+            $mrItems = $stmtMrItems->fetchAll(PDO::FETCH_ASSOC);
+            if (!$mrItems) {
+                throw new Exception('Permintaan Bahan tidak memiliki rincian bahan.');
+            }
+            foreach (array_unique(array_column($mrItems, 'item_id')) as $itemId) {
+                InventoryService::getBalanceForUpdate((int)$itemId, $whId, $db);
+            }
 
-            $whId = $mr['warehouse_material_id'] ?: 1;
+            $issueDate = $db->query('SELECT CURDATE()')->fetchColumn();
             $miNum = sprintf('MI-%s-%04d', date('ym'), rand(100, 9999));
 
             // Create Material Issue
-            $stmtMi = $db->prepare("INSERT INTO material_issues (issue_number, production_order_id, warehouse_id, issue_date, status, created_by, created_at)
-                VALUES (?, ?, ?, CURDATE(), 'issued', ?, NOW())");
-            $stmtMi->execute([$miNum, $mr['production_order_id'], $whId, $user['id']]);
+            $stmtMi = $db->prepare("INSERT INTO material_issues (issue_number, production_order_id, warehouse_id, issue_date, status, created_by, created_at, material_requisition_id, material_requisition_previous_status)
+                VALUES (?, ?, ?, ?, 'issued', ?, NOW(), ?, ?)");
+            $stmtMi->execute([$miNum, $mr['production_order_id'], $whId, $issueDate, $user['id'], $mrId, $mr['status']]);
             $miId = (int)$db->lastInsertId();
 
-            $totalMatCost = 0;
-            $stmtMii = $db->prepare("INSERT INTO material_issue_items (material_issue_id, item_id, qty, lot_batch) VALUES (?, ?, ?, ?)");
+            $totalMatCost = 0.0;
+            $stmtFindPm = $db->prepare("SELECT id FROM production_materials WHERE production_order_id = ? AND item_id = ? AND unit_id = ? ORDER BY id LIMIT 1 FOR UPDATE");
+            $stmtInsPm = $db->prepare("INSERT INTO production_materials (production_order_id, item_id, qty_planned, qty_actual, unit_id, notes)
+                VALUES (?, ?, ?, 0, ?, 'Ditambahkan saat pengeluaran MR')");
+            $stmtUpdPm = $db->prepare("UPDATE production_materials SET qty_actual = qty_actual + ? WHERE id = ?");
+            $stmtMii = $db->prepare("INSERT INTO material_issue_items (material_issue_id, production_material_id, item_id, qty, lot_batch, product_batch_id)
+                VALUES (?, ?, ?, ?, ?, ?)");
             $stmtUpdMri = $db->prepare("UPDATE material_requisition_items SET qty_issued = qty_requested WHERE id = ?");
+            $stmtItem = $db->prepare("SELECT name, cost_price, is_active FROM items WHERE id = ?");
 
             foreach ($mrItems as $mi) {
+                $itemId = (int)$mi['item_id'];
                 $qty = (float)$mi['qty_requested'];
-                $cost = (float)$mi['cost_price'];
-                $totalMatCost += ($qty * $cost);
+                $stmtItem->execute([$itemId]);
+                $item = $stmtItem->fetch(PDO::FETCH_ASSOC);
+                if (!$item || !(int)$item['is_active'] || $qty <= 0 || (float)$mi['qty_issued'] !== 0.0) {
+                    $itemLabel = $item['name'] ?? "#{$itemId}";
+                    throw new Exception("Bahan {$itemLabel} non-aktif atau memiliki kuantitas permintaan/pengeluaran yang tidak valid.");
+                }
+                $allocations = InventoryService::planMaterialIssue($db, $itemId, $whId, $qty, $issueDate);
 
-                $stmtMii->execute([$miId, $mi['item_id'], $qty, 'LOT-FIFO-' . date('ymd')]);
+                $stmtFindPm->execute([$mr['production_order_id'], $itemId, $mi['unit_id']]);
+                $pmId = (int)$stmtFindPm->fetchColumn();
+                if ($pmId <= 0) {
+                    $stmtInsPm->execute([$mr['production_order_id'], $itemId, $qty, $mi['unit_id']]);
+                    $pmId = (int)$db->lastInsertId();
+                }
+
+                foreach ($allocations as $allocation) {
+                    $stmtMii->execute([$miId, $pmId, $itemId, $allocation['qty'], $allocation['lot_batch'], $allocation['batch_id']]);
+                    $lotNote = $allocation['lot_batch'] === null ? '' : ': ' . $allocation['lot_batch'];
+                    InventoryService::reduceStock(
+                        $itemId,
+                        $whId,
+                        $allocation['qty'],
+                        'material_issue',
+                        $miId,
+                        $miNum,
+                        "Pengeluaran bahan untuk SPK {$mr['po_number']}{$lotNote}",
+                        $user['id'],
+                        $db
+                    );
+                    InventoryService::applyMaterialLot($db, $allocation['batch_id'], -$allocation['qty']);
+                }
+
+                $stmtUpdPm->execute([$qty, $pmId]);
                 $stmtUpdMri->execute([$mi['id']]);
-
-                // Reduce inventory stock
-                InventoryService::reduceStock(
-                    $mi['item_id'],
-                    $whId,
-                    $qty,
-                    'material_issue',
-                    $miId,
-                    $miNum,
-                    "Pengeluaran bahan untuk SPK {$mr['po_number']}",
-                    $user['id'],
-                    $db
-                );
+                $totalMatCost += $qty * max(0, (float)$item['cost_price']);
             }
 
             // Accounting Journal: Debit WIP (1330), Kredit Raw Material (1310)
-            $accWIP = JournalService::requireAccountIdByCode('1330', $db);
-            $accRaw = JournalService::requireAccountIdByCode('1310', $db);
+            if ($totalMatCost > 0) {
+                $accWIP = JournalService::requireAccountIdByCode('1330', $db);
+                $accRaw = JournalService::requireAccountIdByCode('1310', $db);
 
-            $jLines = [
-                ['account_id' => $accWIP, 'description' => "Persediaan BDP - Bahan SPK {$mr['po_number']}", 'debit' => $totalMatCost, 'credit' => 0],
-                ['account_id' => $accRaw, 'description' => "Pengeluaran Bahan Baku MR {$mr['requisition_number']}", 'debit' => 0, 'credit' => $totalMatCost]
-            ];
+                $jLines = [
+                    ['account_id' => $accWIP, 'description' => "Persediaan BDP - Bahan SPK {$mr['po_number']}", 'debit' => $totalMatCost, 'credit' => 0],
+                    ['account_id' => $accRaw, 'description' => "Pengeluaran Bahan Baku MR {$mr['requisition_number']}", 'debit' => 0, 'credit' => $totalMatCost]
+                ];
 
-            JournalService::createEntry(
-                date('Y-m-d'),
-                'material_issue',
-                $miId,
-                $miNum,
-                "Pemakaian Bahan Baku SPK {$mr['po_number']} ($miNum)",
-                $jLines,
-                $user['id'],
-                true,
-                $db
-            );
+                JournalService::createEntry(
+                    $issueDate,
+                    'material_issue',
+                    $miId,
+                    $miNum,
+                    "Pemakaian Bahan Baku SPK {$mr['po_number']} ($miNum)",
+                    $jLines,
+                    $user['id'],
+                    true,
+                    $db
+                );
+            }
 
             // Update MR status
             $db->prepare("UPDATE material_requisitions SET status = 'issued', updated_at = NOW() WHERE id = ?")->execute([$mrId]);
@@ -413,6 +459,7 @@ include __DIR__ . '/../../includes/header.php';
                                 Lihat SPK
                             </a>
                             <?php endif; ?>
+                            <?= docPdfButton('material_requisition', (int)$m['id'], 'PDF A4', 'btn btn-sm btn-outline-secondary') ?>
                         </td>
                     </tr>
                     <?php endforeach; ?>

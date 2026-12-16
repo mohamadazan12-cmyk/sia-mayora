@@ -62,13 +62,14 @@ fvTest("HR hanya berwenang mengakses hr_payroll & master_data departments/positi
 // -----------------------------------------------------------------
 echo "\n--- 2. VERIFIKASI QC & HPP VERIFICATION WORKFLOW ---\n";
 $qcCode = file_get_contents(__DIR__ . '/../app/modules/production/qc_inspections.php');
+$qcService = file_get_contents(__DIR__ . '/../app/services/qc_service.php');
 $hppCode = file_get_contents(__DIR__ . '/../app/modules/production/hpp_summary.php');
 
 fvTest("QC memiliki tombol Detail, Edit (terproteksi otorisasi \$canEditQc), dan Cetak Sertifikat Rilis",
     strpos($qcCode, 'btn-detail-qc') !== false &&
-    strpos($qcCode, 'if ($canEditQc):') !== false &&
-    strpos($qcCode, 'btn-print-coa') !== false &&
-    strpos($qcCode, 'Cetak Sertifikat Rilis') !== false
+    strpos($qcCode, 'if (!$canEditQc)') !== false &&
+    strpos($qcCode, 'if ($canEditQc && $qc[\'result\'] === \'pending\')') !== false &&
+    strpos($qcCode, "docPdfButton('qc_inspection'") !== false
 );
 fvTest("QC parameter pengujian lengkap di modal Detail (white-space: pre-wrap)",
     strpos($qcCode, 'id="detailQcParams"') !== false &&
@@ -84,8 +85,8 @@ fvTest("QC label status distandarisasi menjadi LOLOS (PASS) dan DITOLAK (FAIL)",
     strpos($qcCode, '>Ditolak (Fail)<') === false
 );
 fvTest("QC Pass tidak langsung memposting jurnal HPP (menunggu verifikasi Finance/Manager)",
-    strpos($qcCode, 'JournalService::createEntry') === false &&
-    strpos($qcCode, 'hpp_summary&id=') !== false
+    strpos($qcCode . $qcService, 'JournalService::createEntry') === false &&
+    strpos($qcService, 'hpp_summary&id=') !== false
 );
 fvTest("Finance/Manager HPP Summary memiliki verifikasi biaya & finalisasi jurnal HPP dengan guard anti-duplikasi",
     strpos($hppCode, 'verify_finance') !== false &&

@@ -381,6 +381,7 @@ $scraps = $db->query("
     LIMIT 20
 ")->fetchAll();
 
+require_once __DIR__ . '/../../includes/document_pdf.php';
 include __DIR__ . '/../../includes/header.php';
 ?>
 
@@ -830,7 +831,7 @@ include __DIR__ . '/../../includes/header.php';
                         <th class="text-right" style="padding: 12px 14px;">Kuantitas Lulus</th>
                         <th style="padding: 12px 14px;">Gudang Penyimpanan</th>
                         <th style="padding: 12px 14px;">Petugas Pencatat</th>
-                        <th class="text-center" style="padding: 12px 14px;">Status</th>
+                        <th class="text-center" style="padding: 12px 14px;">Cetak</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -854,10 +855,8 @@ include __DIR__ . '/../../includes/header.php';
                                 </td>
                                 <td style="padding: 12px 14px;"><?= e($out['warehouse_name']) ?></td>
                                 <td style="padding: 12px 14px;"><?= e($out['recorder_name'] ?: 'Petugas Produksi') ?></td>
-                                <td class="text-center" style="padding: 12px 14px;">
-                                    <span class="badge" style="background: #dcfce7; color: #15803d; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 4px;">
-                                        Lolos Standar
-                                    </span>
+                                <td class="text-center" style="padding: 12px 14px; white-space:nowrap;">
+                                    <?= docPdfButton('production_output', (int)$out['id'], 'PDF A4', 'btn btn-sm btn-outline-secondary') ?>
                                 </td>
                             </tr>
                         <?php endforeach; ?>

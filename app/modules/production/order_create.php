@@ -33,8 +33,26 @@ if (empty($products)) {
     ")->fetchAll(PDO::FETCH_ASSOC);
 }
 
-$warehousesMat = $db->query("SELECT * FROM warehouses WHERE type IN ('bahan_baku', 'umum') AND is_active = 1 ORDER BY name ASC")->fetchAll(PDO::FETCH_ASSOC);
-$warehousesOut = $db->query("SELECT * FROM warehouses WHERE type IN ('barang_jadi', 'umum') AND is_active = 1 ORDER BY name ASC")->fetchAll(PDO::FETCH_ASSOC);
+// Gudang bahan baku: hanya gudang bertipe bahan_baku (gudang karantina/umum bukan sumber pengeluaran bahan)
+$warehousesMat = $db->query("
+    SELECT w.*, COALESCE(SUM(sb.qty_available), 0) AS total_stock
+    FROM warehouses w
+    LEFT JOIN stock_balances sb ON sb.warehouse_id = w.id
+    WHERE w.type = 'bahan_baku' AND w.is_active = 1
+    GROUP BY w.id
+    ORDER BY total_stock DESC, w.name ASC
+")->fetchAll(PDO::FETCH_ASSOC);
+if (empty($warehousesMat)) {
+    $warehousesMat = $db->query("SELECT * FROM warehouses WHERE is_active = 1 AND type <> 'wip' ORDER BY name ASC")->fetchAll(PDO::FETCH_ASSOC);
+}
+$warehousesOut = $db->query("
+    SELECT w.*, COALESCE(SUM(sb.qty_available), 0) AS total_stock
+    FROM warehouses w
+    LEFT JOIN stock_balances sb ON sb.warehouse_id = w.id
+    WHERE w.type IN ('barang_jadi', 'umum') AND w.is_active = 1
+    GROUP BY w.id
+    ORDER BY FIELD(w.type, 'barang_jadi', 'umum'), total_stock DESC, w.name ASC
+")->fetchAll(PDO::FETCH_ASSOC);
 $allMachines   = $db->query("SELECT * FROM machines ORDER BY FIELD(status, 'active', 'idle', 'maintenance', 'offline'), name ASC")->fetchAll(PDO::FETCH_ASSOC);
 
 $selectedProductId = (int)($_GET['product_id'] ?? ($_POST['product_item_id'] ?? 0));
@@ -90,6 +108,47 @@ if ($editId > 0) {
     }
 }
 
+// Pastikan gudang SPK lama tetap tampil (walau tipenya bukan bahan_baku) agar tidak berubah diam-diam saat disimpan
+if ($isEdit && $existingOrder) {
+    $existsInList = false;
+    foreach ($warehousesMat as $w) {
+        if ((int)$w['id'] === $materialWhId) { $existsInList = true; break; }
+    }
+    if (!$existsInList) {
+        $stmtLegacyWh = $db->prepare("
+            SELECT w.*, COALESCE((SELECT SUM(qty_available) FROM stock_balances WHERE warehouse_id = w.id), 0) AS total_stock
+            FROM warehouses w WHERE w.id = :id
+        ");
+        $stmtLegacyWh->execute([':id' => $materialWhId]);
+        $legacyWh = $stmtLegacyWh->fetch(PDO::FETCH_ASSOC);
+        if ($legacyWh) { $warehousesMat[] = $legacyWh; }
+    }
+}
+
+$selectedWhIsRaw = false;
+foreach ($warehousesMat as $w) {
+    if ((int)$w['id'] === $materialWhId && ($w['type'] ?? '') === 'bahan_baku') {
+        $selectedWhIsRaw = true;
+        break;
+    }
+}
+
+// Peta stok seluruh gudang bahan baku per item (sumber tunggal: stock_balances)
+$rawWhIds = [];
+foreach ($warehousesMat as $w) {
+    if (($w['type'] ?? '') === 'bahan_baku') { $rawWhIds[] = (int)$w['id']; }
+}
+$stockMap = [];
+$stockTotalRaw = [];
+if (!empty($rawWhIds)) {
+    require_once __DIR__ . '/../../services/inventory_service.php';
+    foreach (InventoryService::materialAvailability($db, $rawWhIds, $todayJakarta) as $rs) {
+        $iid = (int)$rs['item_id'];
+        $stockMap[$iid][(int)$rs['warehouse_id']] = (float)$rs['usable'];
+        $stockTotalRaw[$iid] = ($stockTotalRaw[$iid] ?? 0) + (float)$rs['usable'];
+    }
+}
+
 // Daftar Bahan Baku & Kemasan aktif beserta stok pada gudang bahan baku terpilih
 $stmtMatList = $db->prepare("
     SELECT i.id, i.code, i.name, c.type AS item_type, i.unit_id, i.cost_price, u.name AS unit_name,
@@ -118,8 +177,13 @@ if (empty($materialItems)) {
     $materialItems = $stmtMatListAll->fetchAll(PDO::FETCH_ASSOC);
 }
 $materialMap = [];
-foreach ($materialItems as $mi) {
-    $materialMap[(int)$mi['id']] = $mi;
+foreach ($materialItems as $miIdx => $mi) {
+    $miItemId = (int)$mi['id'];
+    $miMap = $stockMap[$miItemId] ?? [];
+    $materialItems[$miIdx]['stock_map']       = $miMap;
+    $materialItems[$miIdx]['stock_total_raw'] = (float)($stockTotalRaw[$miItemId] ?? 0);
+    $materialItems[$miIdx]['stock_available'] = (float)($miMap[$materialWhId] ?? 0);
+    $materialMap[$miItemId] = $materialItems[$miIdx];
 }
 
 if ($selectedProductId <= 0 && !empty($products)) {
@@ -188,9 +252,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_order'])) {
         $fieldErrors['target_qty'] = 'Target kuantitas produksi harus lebih besar dari 0.';
         $errors[] = $fieldErrors['target_qty'];
     }
+    $validMatWhIds = array_map(static function ($w) { return (int)$w['id']; }, $warehousesMat);
     if ($whMatId <= 0 || $whOutId <= 0) {
         $fieldErrors['warehouses'] = 'Gudang asal bahan baku dan gudang tujuan barang jadi wajib ditentukan.';
         $errors[] = $fieldErrors['warehouses'];
+    } elseif (!in_array($whMatId, $validMatWhIds, true)) {
+        $fieldErrors['warehouse_material_id'] = 'Gudang bahan baku yang dipilih tidak valid atau tidak aktif.';
+        $errors[] = $fieldErrors['warehouse_material_id'];
     }
 
     // Validasi Kesiapan Mesin
@@ -424,6 +492,13 @@ include __DIR__ . '/../../includes/header.php';
     font-weight: 600;
     margin-top: 4px;
 }
+.mat-stock-cell .stock-alt-hint {
+    display: block;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #b45309;
+    margin-top: 2px;
+}
 </style>
 
 <div class="page-header" style="margin-bottom: 18px;">
@@ -585,11 +660,17 @@ include __DIR__ . '/../../includes/header.php';
                                 <label class="form-label required">Gudang Bahan Baku</label>
                                 <select name="warehouse_material_id" id="selectWhMat" class="form-control" required>
                                     <?php foreach ($warehousesMat as $w): ?>
-                                        <option value="<?= (int)$w['id'] ?>" <?= ($materialWhId === (int)$w['id']) ? 'selected' : '' ?>>
-                                            <?= e($w['name']) ?> (<?= e($w['code']) ?>)
+                                        <option value="<?= (int)$w['id'] ?>" data-type="<?= e($w['type'] ?? '') ?>" <?= ($materialWhId === (int)$w['id']) ? 'selected' : '' ?>>
+                                            <?= e($w['name']) ?> (<?= e($w['code']) ?>)<?= (($w['type'] ?? '') !== 'bahan_baku') ? ' - bukan gudang bahan baku' : '' ?>
                                         </option>
                                     <?php endforeach; ?>
                                 </select>
+                                <?php if (!$selectedWhIsRaw): ?>
+                                    <div class="field-err" style="color:#b45309;">Gudang terpilih bukan gudang bahan baku. Pilih gudang bahan baku agar stok dan pengeluaran FEFO tersedia.</div>
+                                <?php endif; ?>
+                                <?php if (isset($fieldErrors['warehouse_material_id'])): ?>
+                                    <div class="field-err"><?= e($fieldErrors['warehouse_material_id']) ?></div>
+                                <?php endif; ?>
                             </div>
                         </div>
                         <div class="col-md-6">
@@ -659,6 +740,8 @@ include __DIR__ . '/../../includes/header.php';
                                                 <?php foreach ($materialItems as $mi): ?>
                                                     <option value="<?= (int)$mi['id'] ?>"
                                                             data-stock="<?= (float)$mi['stock_available'] ?>"
+                                                            data-stock-total="<?= (float)$mi['stock_total_raw'] ?>"
+                                                            data-stock-map="<?= e(json_encode($mi['stock_map'], JSON_FORCE_OBJECT)) ?>"
                                                             data-unit="<?= e($mi['unit_name'] ?? 'Unit') ?>"
                                                             <?= $selId === (int)$mi['id'] ? 'selected' : '' ?>>
                                                         <?= e($mi['code']) ?> - <?= e($mi['name']) ?> (<?= e($mi['unit_name'] ?? 'Unit') ?>)
@@ -667,7 +750,12 @@ include __DIR__ . '/../../includes/header.php';
                                             </select>
                                         </td>
                                         <td class="text-right mat-stock-cell" style="vertical-align:middle; font-weight:600; color:#334155;">
-                                            <?= $selInfo ? formatNumber((float)$selInfo['stock_available'], 2) . ' ' . e($selInfo['unit_name'] ?? '') : '-' ?>
+                                            <?php if ($selInfo): ?>
+                                                <?= formatNumber((float)$selInfo['stock_available'], 2) . ' ' . e($selInfo['unit_name'] ?? '') ?>
+                                                <?php if ((float)$selInfo['stock_available'] <= 0 && (float)$selInfo['stock_total_raw'] > 0): ?>
+                                                    <br><span class="stock-alt-hint">tersedia <?= formatNumber((float)$selInfo['stock_total_raw'], 2) . ' ' . e($selInfo['unit_name'] ?? '') ?> di gudang bahan baku lain</span>
+                                                <?php endif; ?>
+                                            <?php else: ?>-<?php endif; ?>
                                         </td>
                                         <td>
                                             <input type="number" name="mat_qty[]" class="form-control mat-qty-input text-right" min="0.0001" step="any"
@@ -730,21 +818,51 @@ include __DIR__ . '/../../includes/header.php';
         });
     }
 
+    function currentWhId() {
+        var whSel = document.getElementById('selectWhMat');
+        return whSel ? String(whSel.value) : '';
+    }
+
+    function fmtQty(n) {
+        return (Number(n) || 0).toLocaleString('id-ID', { maximumFractionDigits: 2 });
+    }
+
+    function stockForOption(opt, whId) {
+        if (!opt || !opt.value) return { stock: 0, total: 0 };
+        var total = parseFloat(opt.getAttribute('data-stock-total') || '0') || 0;
+        var map = {};
+        try { map = JSON.parse(opt.getAttribute('data-stock-map') || '{}') || {}; } catch (err) { map = {}; }
+        var stock;
+        if (Object.keys(map).length > 0) {
+            stock = parseFloat(map[whId]) || 0;
+        } else {
+            stock = parseFloat(opt.getAttribute('data-stock') || '0') || 0;
+        }
+        return { stock: stock, total: total };
+    }
+
     function refreshRowInfo(row) {
         var sel = row.querySelector('.mat-item-select');
         var stockCell = row.querySelector('.mat-stock-cell');
         var qtyInput = row.querySelector('.mat-qty-input');
         if (!sel || !stockCell) return;
         var opt = sel.options[sel.selectedIndex];
-        var stk = opt ? parseFloat(opt.getAttribute('data-stock') || '0') : 0;
+        var info = stockForOption(opt, currentWhId());
         var unit = opt ? (opt.getAttribute('data-unit') || '') : '';
+        stockCell.textContent = '';
         if (!sel.value) {
             stockCell.textContent = '-';
             stockCell.style.color = '#334155';
         } else {
-            stockCell.textContent = stk.toLocaleString('id-ID', { maximumFractionDigits: 2 }) + ' ' + unit;
+            stockCell.appendChild(document.createTextNode(fmtQty(info.stock) + ' ' + unit));
+            if (info.stock <= 0 && info.total > 0) {
+                var hint = document.createElement('span');
+                hint.className = 'stock-alt-hint';
+                hint.textContent = '\u00A0tersedia ' + fmtQty(info.total) + ' ' + unit + ' di gudang bahan baku lain';
+                stockCell.appendChild(hint);
+            }
             var need = parseFloat((qtyInput && qtyInput.value) ? qtyInput.value : '0') || 0;
-            stockCell.style.color = (need > stk) ? '#dc2626' : '#15803d';
+            stockCell.style.color = (need > info.total) ? '#dc2626' : (need > info.stock ? '#b45309' : '#15803d');
         }
         checkAnyStockShortage();
     }
@@ -752,15 +870,16 @@ include __DIR__ . '/../../includes/header.php';
     function checkAnyStockShortage() {
         var warn = document.getElementById('matStockWarning');
         if (!warn) return;
+        var whId = currentWhId();
         var shortage = false;
         document.querySelectorAll('#matRowsBody .mat-row').forEach(function (row) {
             var sel = row.querySelector('.mat-item-select');
             var qtyInput = row.querySelector('.mat-qty-input');
             if (!sel || !sel.value || !qtyInput) return;
             var opt = sel.options[sel.selectedIndex];
-            var stk = parseFloat(opt.getAttribute('data-stock') || '0');
+            var info = stockForOption(opt, whId);
             var need = parseFloat(qtyInput.value || '0') || 0;
-            if (need > stk) shortage = true;
+            if (need > info.stock) shortage = true;
         });
         warn.style.display = shortage ? 'block' : 'none';
     }
@@ -805,6 +924,14 @@ include __DIR__ . '/../../includes/header.php';
             }
         });
     }
+    var whSelEl = document.getElementById('selectWhMat');
+    if (whSelEl) {
+        whSelEl.addEventListener('change', function () {
+            document.querySelectorAll('#matRowsBody .mat-row').forEach(refreshRowInfo);
+        });
+    }
+
+    document.querySelectorAll('#matRowsBody .mat-row').forEach(refreshRowInfo);
 })();
 </script>
 

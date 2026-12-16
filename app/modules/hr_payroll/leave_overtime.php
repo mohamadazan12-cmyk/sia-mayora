@@ -9,6 +9,7 @@ $breadcrumbCategory = 'SDM & Penggajian';
 
 $db = getDbConnection();
 $user = currentUser();
+require_once __DIR__ . '/../../includes/document_pdf.php';
 $myEmpId = currentEmployeeId();
 $roleCode = strtolower(trim((string)($user['role_code'] ?? '')));
 $isAdmin = ($roleCode === 'admin' || strcasecmp((string)($user['role_name'] ?? ''), 'Administrator') === 0);
@@ -859,6 +860,7 @@ include __DIR__ . '/../../includes/header.php';
                                     <button type="button" class="btn btn-sm btn-secondary btn-detail-request" data-detail="<?= $detailAttr ?>">
                                         Detail
                                     </button>
+                                    <?= docPdfButton('leave_overtime', (int)$req['id'], 'PDF A4', 'btn btn-sm btn-outline-secondary') ?>
 
                                     <?php if ($req['status'] === 'pending' && $canDecideForEmployee($req)): ?>
                                         <details style="display:inline-block; text-align:left;">

@@ -203,6 +203,7 @@ $stmtOvrd = $db->prepare("
 $stmtOvrd->execute([':id' => $soId]);
 $overrideRecord = $stmtOvrd->fetch();
 
+require_once __DIR__ . '/../../includes/document_pdf.php';
 include __DIR__ . '/../../includes/header.php';
 ?>
 
@@ -213,7 +214,7 @@ include __DIR__ . '/../../includes/header.php';
     </div>
     <div class="page-actions" style="display: flex; gap: 8px; flex-wrap: wrap;">
         <a href="index.php?page=receiving_sales/sales_orders" class="btn btn-secondary">&laquo; Kembali</a>
-        <a href="index.php?page=receiving_sales/sales_order_detail&id=<?= $soId ?>&print=1" target="_blank" class="btn btn-secondary">Cetak SO</a>
+        <?= docPdfButton('sales_order', (int)$soId, 'Cetak Sales Order A4', 'btn btn-secondary') ?>
         
         <?php if (in_array($so['status'], ['draft', 'pending_approval'])): ?>
             <a href="index.php?page=receiving_sales/sales_order_create&id=<?= $so['id'] ?>" class="btn btn-warning">

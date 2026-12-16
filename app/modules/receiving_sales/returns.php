@@ -9,6 +9,7 @@ $breadcrumbCategory = 'Penerimaan';
 
 $db = getDbConnection();
 $user = currentUser();
+require_once __DIR__ . '/../../includes/document_pdf.php';
 
 // Handle Create Customer Return (Tahap 1: Pengajuan Retur - Wajib Referensi Faktur Asal)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_create_return'])) {
@@ -496,7 +497,7 @@ $stmtReturns = $db->prepare("
     SELECT cr.*, c.name AS customer_name, c.code AS customer_code,
            inv.invoice_number, i.name AS item_name, i.code AS item_code, cri.qty, cri.unit_price, cri.condition_notes,
            u.full_name AS creator_name,
-           cn.cn_number, cn.amount AS cn_amount
+           cn.id AS credit_note_id, cn.cn_number, cn.amount AS cn_amount
     FROM customer_returns cr
     JOIN customers c ON cr.customer_id = c.id
     LEFT JOIN sales_invoices inv ON cr.sales_invoice_id = inv.id
@@ -678,6 +679,7 @@ include __DIR__ . '/../../includes/header.php';
                                 <td>
                                     <?php if ($ret['cn_number']): ?>
                                         <span class="badge badge-success"><?= e($ret['cn_number']) ?></span>
+                                        <?= docPdfButton('credit_note', (int)$ret['credit_note_id'], 'PDF A4', 'btn btn-sm btn-outline-secondary') ?>
                                     <?php else: ?>
                                         <span class="text-muted">-</span>
                                     <?php endif; ?>

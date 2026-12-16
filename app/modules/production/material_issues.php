@@ -46,35 +46,39 @@ if ($selectedPdoId > 0) {
     $selectedPdo = $stmtPdo->fetch();
 
     if ($selectedPdo) {
+        $availableStock = array_column(
+            InventoryService::materialAvailability($db, [(int)$selectedPdo['warehouse_material_id']], date('Y-m-d')),
+            'usable',
+            'item_id'
+        );
         $stmtMat = $db->prepare("
-            SELECT pm.*, i.code AS item_code, i.name AS item_name, u.name AS unit_name,
-                   COALESCE(sb.qty_available, 0) AS stock_available
+            SELECT pm.*, i.code AS item_code, i.name AS item_name, u.name AS unit_name
             FROM production_materials pm
             JOIN items i ON pm.item_id = i.id
             LEFT JOIN units u ON pm.unit_id = u.id
-            LEFT JOIN stock_balances sb ON (i.id = sb.item_id AND sb.warehouse_id = :wh_id)
             WHERE pm.production_order_id = :pdo_id
             ORDER BY pm.id ASC
         ");
-        $stmtMat->execute([
-            ':pdo_id' => $selectedPdoId,
-            ':wh_id'  => $selectedPdo['warehouse_material_id'],
-        ]);
-        $plannedMaterials = $stmtMat->fetchAll();
+        $stmtMat->execute([':pdo_id' => $selectedPdoId]);
+        $plannedMaterials = $stmtMat->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($plannedMaterials as &$pmRow) {
+            $pmRow['stock_available'] = (float)($availableStock[$pmRow['item_id']] ?? 0);
+        }
+        unset($pmRow);
 
         // Daftar seluruh bahan baku/penolong/kemasan aktif untuk fallback SPK historis atau tambah bahan manual
-        $stmtAllRaw = $db->prepare("
-            SELECT i.id, i.code, i.name, i.unit_id, u.name AS unit_name,
-                   COALESCE(sb.qty_available, 0) AS stock_available
+        $rawMaterialItems = $db->query("
+            SELECT i.id, i.code, i.name, i.unit_id, u.name AS unit_name
             FROM items i
             LEFT JOIN units u ON i.unit_id = u.id
             LEFT JOIN item_categories c ON i.category_id = c.id
-            LEFT JOIN stock_balances sb ON sb.item_id = i.id AND sb.warehouse_id = :wh_id
-            WHERE i.is_active = 1 AND c.type IN ('bahan_baku', 'bahan_penolong', 'kemasan')
+            WHERE i.is_active = 1 AND c.type IN ('bahan_baku', 'packaging', 'bahan_penolong')
             ORDER BY i.name ASC
-        ");
-        $stmtAllRaw->execute([':wh_id' => $selectedPdo['warehouse_material_id']]);
-        $rawMaterialItems = $stmtAllRaw->fetchAll(PDO::FETCH_ASSOC);
+        ")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rawMaterialItems as &$rawItem) {
+            $rawItem['stock_available'] = (float)($availableStock[$rawItem['id']] ?? 0);
+        }
+        unset($rawItem);
 
         $shortageItems = [];
         foreach ($plannedMaterials as $pmRow) {
@@ -159,21 +163,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
     foreach ($pmIds as $idx => $pmId) {
         $pmId = (int)$pmId;
         $itemId = (int)($itemIds[$idx] ?? 0);
-        $qty = parseDecimal($quantities[$idx] ?? 0);
+        $qty = round(parseDecimal($quantities[$idx] ?? 0), 4);
         $lot = trim($lotBatches[$idx] ?? '');
 
         if ($itemId > 0 && $qty > 0) {
-            // Cek info barang & stok tersedia
-            $stmtItemChk = $db->prepare("
-                SELECT i.name, i.code, i.is_active, COALESCE(sb.qty_available, 0) AS qty_avail
-                FROM items i
-                LEFT JOIN stock_balances sb ON sb.item_id = i.id AND sb.warehouse_id = :wh_id
-                WHERE i.id = :item_id
-            ");
-            $stmtItemChk->execute([
-                ':wh_id'   => $selectedPdo ? $selectedPdo['warehouse_material_id'] : 0,
-                ':item_id' => $itemId,
-            ]);
+            // Validasi barang; ketersediaan stok diperiksa oleh FEFO di dalam transaksi.
+            $stmtItemChk = $db->prepare("SELECT name, code, is_active FROM items WHERE id = :item_id");
+            $stmtItemChk->execute([':item_id' => $itemId]);
             $itChk = $stmtItemChk->fetch(PDO::FETCH_ASSOC);
             $itLabel = $itChk ? "{$itChk['name']} ({$itChk['code']})" : "Item #{$itemId}";
 
@@ -181,40 +177,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
                 $errors[] = "Bahan baku {$itLabel} berstatus non-aktif dan tidak dapat dikeluarkan.";
                 continue;
             }
-            if ($qty > (float)$itChk['qty_avail']) {
-                $errors[] = "Kuantitas pengeluaran {$itLabel} (" . formatNumber($qty, 2) . ") melebihi stok tersedia di gudang (" . formatNumber((float)$itChk['qty_avail'], 2) . ").";
-                continue;
-            }
-
-            // Cek batch/lot kedaluwarsa atau gagal QC jika batch tercatat di goods_receipt_items
-            if ($lot !== '') {
-                $stmtLotChk = $db->prepare("
-                    SELECT gri.expiry_date, qc.result AS qc_result
-                    FROM goods_receipt_items gri
-                    LEFT JOIN qc_inspections qc ON gri.qc_inspection_id = qc.id
-                    WHERE gri.item_id = :item_id AND gri.batch_number = :lot
-                    ORDER BY gri.id DESC
-                    LIMIT 1
-                ");
-                $stmtLotChk->execute([':item_id' => $itemId, ':lot' => $lot]);
-                $lotInfo = $stmtLotChk->fetch(PDO::FETCH_ASSOC);
-                if ($lotInfo) {
-                    if (!empty($lotInfo['expiry_date']) && $lotInfo['expiry_date'] < $issueDate) {
-                        $errors[] = "Batch {$lot} untuk {$itLabel} telah kedaluwarsa pada {$lotInfo['expiry_date']} dan tidak dapat digunakan.";
-                        continue;
-                    }
-                    if (!empty($lotInfo['qc_result']) && $lotInfo['qc_result'] === 'fail') {
-                        $errors[] = "Batch {$lot} untuk {$itLabel} berstatus Gagal QC (Fail) dan tidak dapat dikeluarkan.";
-                        continue;
-                    }
-                }
-            }
 
             $validIssues[] = [
                 'pm_id'     => $pmId,
                 'item_id'   => $itemId,
                 'qty'       => $qty,
-                'lot_batch' => $lot ?: ('LOT-' . date('ymd') . '-01'),
+                'lot_batch' => $lot,
             ];
         }
     }
@@ -226,6 +194,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
     if (empty($errors)) {
         $db->beginTransaction();
         try {
+            $stmtLockOrder = $db->prepare("SELECT status, warehouse_material_id FROM production_orders WHERE id = ? FOR UPDATE");
+            $stmtLockOrder->execute([$selectedPdo['id']]);
+            $lockedOrder = $stmtLockOrder->fetch(PDO::FETCH_ASSOC);
+            if (!$lockedOrder || !in_array($lockedOrder['status'], ['approved', 'waiting_material', 'in_progress'], true)
+                || (int)$lockedOrder['warehouse_material_id'] !== (int)$selectedPdo['warehouse_material_id']) {
+                throw new Exception('Status atau gudang bahan SPK berubah; muat ulang formulir.');
+            }
+            $whId = (int)$lockedOrder['warehouse_material_id'];
+            // Acquire stock locks in the same item order as MR issue and cancellation.
+            $stockItemIds = array_unique(array_column($validIssues, 'item_id'));
+            sort($stockItemIds, SORT_NUMERIC);
+            foreach ($stockItemIds as $itemId) {
+                InventoryService::getBalanceForUpdate($itemId, $whId, $db);
+            }
+
             $issueNumber = generateDocNumber('MI', 'material_issues', 'issue_number');
 
             $stmtMi = $db->prepare("
@@ -248,9 +231,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
                 FROM items WHERE id = :item_id
             ");
 
+            $stmtCheckPm = $db->prepare("SELECT id FROM production_materials WHERE id = ? AND production_order_id = ? AND item_id = ? FOR UPDATE");
             $stmtMii = $db->prepare("
-                INSERT INTO material_issue_items (material_issue_id, production_material_id, item_id, qty, lot_batch)
-                VALUES (:mi_id, :pm_id, :item_id, :qty, :lot)
+                INSERT INTO material_issue_items (material_issue_id, production_material_id, item_id, qty, lot_batch, product_batch_id)
+                VALUES (:mi_id, :pm_id, :item_id, :qty, :lot, :batch_id)
             ");
 
             $stmtUpdPm = $db->prepare("
@@ -269,15 +253,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
                         ':item_id'     => $vi['item_id'],
                     ]);
                     $pmId = (int)$db->lastInsertId();
+                } else {
+                    $stmtCheckPm->execute([$pmId, $selectedPdo['id'], $vi['item_id']]);
+                    if (!$stmtCheckPm->fetchColumn()) {
+                        throw new Exception('Rincian bahan tidak sesuai dengan SPK yang dipilih.');
+                    }
                 }
 
-                $stmtMii->execute([
-                    ':mi_id'   => $miId,
-                    ':pm_id'   => $pmId,
-                    ':item_id' => $vi['item_id'],
-                    ':qty'     => $vi['qty'],
-                    ':lot'     => $vi['lot_batch'],
-                ]);
+                $allocations = InventoryService::planMaterialIssue($db, $vi['item_id'], $whId, $vi['qty'], $issueDate, $vi['lot_batch']);
+                foreach ($allocations as $allocation) {
+                    $stmtMii->execute([
+                        ':mi_id'    => $miId,
+                        ':pm_id'    => $pmId,
+                        ':item_id'  => $vi['item_id'],
+                        ':qty'      => $allocation['qty'],
+                        ':lot'      => $allocation['lot_batch'],
+                        ':batch_id' => $allocation['batch_id'],
+                    ]);
+
+                    $lotNote = $allocation['lot_batch'] === null ? '' : ': ' . $allocation['lot_batch'];
+                    InventoryService::reduceStock(
+                        $vi['item_id'],
+                        $whId,
+                        $allocation['qty'],
+                        'material_issue',
+                        $miId,
+                        $issueNumber,
+                        "Pengeluaran bahan SPK {$selectedPdo['po_number']}{$lotNote}",
+                        $user['id'],
+                        $db
+                    );
+                    InventoryService::applyMaterialLot($db, $allocation['batch_id'], -$allocation['qty']);
+                }
 
                 $stmtUpdPm->execute([
                     ':qty'   => $vi['qty'],
@@ -288,22 +295,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
                 $costPrice = (float)$db->query("SELECT cost_price FROM items WHERE id = {$vi['item_id']}")->fetchColumn();
                 $lineCost = $vi['qty'] * ($costPrice > 0 ? $costPrice : 0);
                 $totalIssueCost += $lineCost;
-
-                InventoryService::reduceStock(
-                    $vi['item_id'],
-                    $selectedPdo['warehouse_material_id'],
-                    $vi['qty'],
-                    'material_issue',
-                    $miId,
-                    $issueNumber,
-                    "Pengeluaran bahan SPK {$selectedPdo['po_number']}: {$vi['lot_batch']}",
-                    $user['id'],
-                    $db
-                );
             }
 
             // Update status SPK ke in_progress jika masih waiting_material/approved
-            if (in_array($selectedPdo['status'], ['approved', 'waiting_material'])) {
+            if (in_array($lockedOrder['status'], ['approved', 'waiting_material'], true)) {
                 $db->prepare("
                     UPDATE production_orders 
                     SET status = 'in_progress', actual_start = COALESCE(actual_start, CURDATE()), updated_at = NOW(), updated_by = :uid 
@@ -343,7 +338,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
             header('Location: index.php?page=production/material_issues&tab=history');
             exit;
         } catch (Exception $e) {
-            $db->rollBack();
+            if ($db->inTransaction()) $db->rollBack();
             $errors[] = 'Gagal memproses pengeluaran bahan: ' . $e->getMessage();
         }
     }
@@ -365,28 +360,90 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel_issue']
             throw new Exception('Data pengeluaran bahan tidak valid atau sudah dibatalkan.');
         }
 
-        $stmtItems = $db->prepare("SELECT * FROM material_issue_items WHERE material_issue_id = :id");
+        $mrId = (int)($mi['material_requisition_id'] ?? 0);
+        $mrPreviousStatus = $mi['material_requisition_previous_status'] ?? null;
+        if ($mrId > 0) {
+            // Match the MR issue handler: lock the MR before the production order or stock.
+            $stmtMr = $db->prepare("SELECT status, production_order_id, warehouse_id FROM material_requisitions WHERE id = ? FOR UPDATE");
+            $stmtMr->execute([$mrId]);
+            $mr = $stmtMr->fetch(PDO::FETCH_ASSOC);
+            if (!$mr || $mr['status'] !== 'issued' || !in_array($mrPreviousStatus, ['submitted', 'approved'], true)
+                || (int)$mr['production_order_id'] !== (int)$mi['production_order_id']
+                || (int)$mr['warehouse_id'] !== (int)$mi['warehouse_id']) {
+                throw new Exception('Permintaan bahan terkait tidak sesuai dengan bukti pengeluaran.');
+            }
+        }
+
+        $stmtLockOrder = $db->prepare("SELECT id FROM production_orders WHERE id = ? FOR UPDATE");
+        $stmtLockOrder->execute([$mi['production_order_id']]);
+        $stmtLockOrder->fetchColumn();
+
+        $stmtItems = $db->prepare("SELECT * FROM material_issue_items WHERE material_issue_id = :id ORDER BY item_id, id");
         $stmtItems->execute([':id' => $miId]);
         $items = $stmtItems->fetchAll();
+
+        if ($mrId > 0) {
+            $stmtOtherIssue = $db->prepare("SELECT id FROM material_issues WHERE material_requisition_id = ? AND status = 'issued' AND id <> ? LIMIT 1");
+            $stmtOtherIssue->execute([$mrId, $miId]);
+            if ($stmtOtherIssue->fetchColumn()) {
+                throw new Exception('Permintaan bahan terkait memiliki bukti pengeluaran aktif lainnya.');
+            }
+
+            $stmtMrItems = $db->prepare("SELECT item_id, qty_requested, qty_issued FROM material_requisition_items WHERE material_requisition_id = ? ORDER BY item_id, id FOR UPDATE");
+            $stmtMrItems->execute([$mrId]);
+            $issuedByItem = [];
+            foreach ($stmtMrItems->fetchAll(PDO::FETCH_ASSOC) as $mrItem) {
+                $units = (int)round((float)$mrItem['qty_issued'] * 10000);
+                if ($units <= 0 || $units !== (int)round((float)$mrItem['qty_requested'] * 10000)) {
+                    throw new Exception('Kuantitas permintaan bahan terkait telah berubah.');
+                }
+                $itemId = (int)$mrItem['item_id'];
+                $issuedByItem[$itemId] = ($issuedByItem[$itemId] ?? 0) + $units;
+            }
+            $restoreByItem = [];
+            foreach ($items as $item) {
+                $itemId = (int)$item['item_id'];
+                $restoreByItem[$itemId] = ($restoreByItem[$itemId] ?? 0) + (int)round((float)$item['qty'] * 10000);
+            }
+            if (!$issuedByItem || $issuedByItem != $restoreByItem) {
+                throw new Exception('Kuantitas permintaan bahan terkait tidak sesuai dengan bukti pengeluaran.');
+            }
+        }
+
+        $whId = (int)$mi['warehouse_id'];
+        foreach (array_unique(array_column($items, 'item_id')) as $itemId) {
+            InventoryService::getBalanceForUpdate((int)$itemId, $whId, $db);
+        }
 
         $stmtUpdPm = $db->prepare("UPDATE production_materials SET qty_actual = GREATEST(0, qty_actual - :qty) WHERE id = :pm_id");
 
         foreach ($items as $item) {
+            $qty = (float)$item['qty'];
+            $batchId = $item['product_batch_id'] === null ? null : (int)$item['product_batch_id'];
+            $lotNote = $batchId === null ? '' : ' / ' . $item['lot_batch'];
             InventoryService::addStock(
                 $item['item_id'],
-                $mi['warehouse_id'],
-                $item['qty'],
+                $whId,
+                $qty,
                 'material_issue_cancel',
                 $miId,
                 $mi['issue_number'],
-                "Pembatalan pengeluaran bahan ({$mi['issue_number']}): {$cancelReason}",
+                "Pembatalan pengeluaran bahan ({$mi['issue_number']}{$lotNote}): {$cancelReason}",
                 $user['id'],
                 $db
             );
+            InventoryService::applyMaterialLot($db, $batchId, $qty);
 
             if (!empty($item['production_material_id'])) {
                 $stmtUpdPm->execute([':qty' => $item['qty'], ':pm_id' => $item['production_material_id']]);
             }
+        }
+
+        if ($mrId > 0) {
+            $db->prepare("UPDATE material_requisition_items SET qty_issued = 0 WHERE material_requisition_id = ?")
+                ->execute([$mrId]);
+            $db->prepare("UPDATE material_requisitions SET status = ?, updated_at = NOW() WHERE id = ?")
+                ->execute([$mrPreviousStatus, $mrId]);
         }
 
         JournalService::reverseEntryByRef('material_issue', $miId, "Pembalik pengeluaran bahan {$mi['issue_number']}: {$cancelReason}", $user['id'], $db);
@@ -404,7 +461,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel_issue']
         header('Location: index.php?page=production/material_issues&tab=history');
         exit;
     } catch (Exception $e) {
-        $db->rollBack();
+        if ($db->inTransaction()) $db->rollBack();
         setFlash('error', 'Gagal membatalkan pengeluaran bahan: ' . $e->getMessage());
         header('Location: index.php?page=production/material_issues&tab=history');
         exit;
@@ -467,6 +524,7 @@ if (!empty($issues)) {
     }
 }
 
+require_once __DIR__ . '/../../includes/document_pdf.php';
 include __DIR__ . '/../../includes/header.php';
 ?>
 
@@ -716,7 +774,7 @@ include __DIR__ . '/../../includes/header.php';
                                     <th class="text-right" style="padding: 10px 12px;">Kebutuhan BOM</th>
                                     <th class="text-right" style="padding: 10px 12px;">Telah Dikeluarkan</th>
                                     <th class="text-right" style="padding: 10px 12px;">Sisa Diperlukan</th>
-                                    <th class="text-right" style="padding: 10px 12px;">Stok Gudang</th>
+                                    <th class="text-right" style="padding: 10px 12px;">Stok Layak Pakai</th>
                                     <th style="padding: 10px 12px; width: 170px;">Lot / Batch FEFO</th>
                                     <th class="text-right" style="padding: 10px 12px; width: 160px; color: #EE2726;">Dikeluarkan Sekarang</th>
                                 </tr>
@@ -740,7 +798,7 @@ include __DIR__ . '/../../includes/header.php';
                                         <td class="text-right" style="padding: 10px 12px; color: #64748b;">-</td>
                                         <td class="text-right mi-stock-cell" style="padding: 10px 12px; font-weight: 600;">0.00</td>
                                         <td style="padding: 10px 12px;">
-                                            <input type="text" name="lot_batch[]" class="form-control" style="font-size: 12px;" value="LOT-<?= date('ymd') ?>-01" placeholder="Nomor Lot Batch">
+                                            <input type="text" name="lot_batch[]" class="form-control" style="font-size: 12px;" placeholder="Otomatis (FEFO)">
                                         </td>
                                         <td style="padding: 10px 12px;">
                                             <input type="text" name="qty_issue[]" class="form-control text-right" style="font-weight: 700; font-size: 13.5px; color: #0f172a;" value="0" placeholder="0.00">
@@ -771,7 +829,7 @@ include __DIR__ . '/../../includes/header.php';
                                                 <?= formatNumber($pm['stock_available'], 2) ?>
                                             </td>
                                             <td style="padding: 10px 12px;">
-                                                <input type="text" name="lot_batch[]" class="form-control" style="font-size: 12px;" value="LOT-<?= date('ymd') ?>-<?= str_pad((string)($idx+1), 2, '0', STR_PAD_LEFT) ?>" placeholder="Nomor Lot Batch">
+                                                <input type="text" name="lot_batch[]" class="form-control" style="font-size: 12px;" placeholder="Otomatis (FEFO)">
                                             </td>
                                             <td style="padding: 10px 12px;">
                                                 <input type="text" name="qty_issue[]" class="form-control text-right" style="font-weight: 700; font-size: 13.5px; color: #0f172a;" value="<?= formatNumber($neededRemaining, 2) ?>">
@@ -809,8 +867,7 @@ include __DIR__ . '/../../includes/header.php';
                             clone.querySelector('.mi-stock-cell').textContent = '0.00';
                             clone.querySelector('.mi-stock-cell').style.color = '#64748b';
                             clone.querySelector('input[name="qty_issue[]"]').value = '0';
-                            const idx = tbody.querySelectorAll('tr').length + 1;
-                            clone.querySelector('input[name="lot_batch[]"]').value = 'LOT-<?= date('ymd') ?>-' + String(idx).padStart(2, '0');
+                            clone.querySelector('input[name="lot_batch[]"]').value = '';
                             tbody.appendChild(clone);
                         }
                         </script>
@@ -927,6 +984,7 @@ include __DIR__ . '/../../includes/header.php';
                                         style="font-size: 11px; padding: 3px 8px;">
                                         Lihat Rincian
                                     </button>
+                                    <?= docPdfButton('material_issue', (int)$mi['id'], 'PDF A4', 'btn btn-sm btn-outline-secondary') ?>
                                     <?php if ($mi['status'] === 'issued'): ?>
                                         <button type="button" class="btn btn-sm btn-danger btn-cancel-mi"
                                             data-id="<?= $mi['id'] ?>"
@@ -1007,7 +1065,7 @@ include __DIR__ . '/../../includes/header.php';
                 </div>
             </div>
             <div class="modal-footer" style="background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 12px 18px; display: flex; justify-content: space-between;">
-                <button type="button" class="btn btn-secondary" onclick="window.print();" style="font-size: 12px;">Cetak Bon (Print)</button>
+                <a class="btn btn-secondary" id="detailMiPdfLink" href="#" target="_blank" rel="noopener" style="font-size:12px;">Cetak Bon A4</a>
                 <button type="button" class="btn btn-secondary" data-modal-close style="font-size: 12px;">Tutup</button>
             </div>
         </div>
@@ -1084,6 +1142,8 @@ document.addEventListener('DOMContentLoaded', function() {
     document.querySelectorAll('.btn-detail-mi').forEach(function(btn) {
         btn.addEventListener('click', function() {
             document.getElementById('detailNum').textContent = this.dataset.num;
+            var pdfLink = document.getElementById('detailMiPdfLink');
+            if (pdfLink) pdfLink.href = 'index.php?page=documents/pdf&type=material_issue&id=' + encodeURIComponent(this.dataset.id);
             document.getElementById('detailPo').textContent = this.dataset.po;
             document.getElementById('detailDate').textContent = this.dataset.date;
             document.getElementById('detailProd').textContent = this.dataset.prod;
@@ -1103,9 +1163,13 @@ document.addEventListener('DOMContentLoaded', function() {
             } else {
                 items.forEach(function(it) {
                     var tr = document.createElement('tr');
-                    tr.innerHTML = '<td style="padding:8px 10px;"><strong>' + it.item_name + '</strong><br><span style="font-size:11px;color:#64748b;">' + it.item_code + '</span></td>' +
-                                   '<td style="padding:8px 10px;">' + (it.lot_batch || '-') + '</td>' +
-                                   '<td class="text-right" style="padding:8px 10px; font-weight:700;">' + Number(it.qty).toLocaleString('id-ID') + ' ' + (it.unit_name || '') + '</td>';
+                    tr.innerHTML = '<td style="padding:8px 10px;"><strong></strong><br><span style="font-size:11px;color:#64748b;"></span></td>' +
+                                   '<td style="padding:8px 10px;"></td>' +
+                                   '<td class="text-right" style="padding:8px 10px; font-weight:700;"></td>';
+                    tr.querySelector('strong').textContent = it.item_name;
+                    tr.querySelector('span').textContent = it.item_code;
+                    tr.cells[1].textContent = it.lot_batch || '-';
+                    tr.cells[2].textContent = Number(it.qty).toLocaleString('id-ID') + ' ' + (it.unit_name || '');
                     tbody.appendChild(tr);
                 });
             }

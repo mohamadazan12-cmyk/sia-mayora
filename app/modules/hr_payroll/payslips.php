@@ -9,6 +9,7 @@ $breadcrumbCategory = 'SDM & Penggajian';
 
 $db = getDbConnection();
 $user = currentUser();
+require_once __DIR__ . '/../../includes/document_pdf.php';
 
 $selectedSlipId = (int)($_GET['id'] ?? 0);
 $selectedPeriodId = (int)($_GET['period_id'] ?? 0);
@@ -261,9 +262,7 @@ include __DIR__ . '/../../includes/header.php';
         </div>
         <?php if ($activeSlip): ?>
             <div class="page-actions" style="display:flex; gap:10px;">
-                <button onclick="window.print()" class="btn btn-primary">
-                    🖨️ Cetak Slip Gaji Ini
-                </button>
+                <?= docPdfButton('payslip', (int)$activeSlip['id'], 'Cetak Slip A4', 'btn btn-primary') ?>
                 <a href="index.php?page=hr_payroll/payslips" class="btn btn-secondary">
                     &larr; Tutup / Daftar Slip
                 </a>

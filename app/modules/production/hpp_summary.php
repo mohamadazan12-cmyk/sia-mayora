@@ -9,6 +9,7 @@ $pageTitle = 'Dashboard Harga Pokok Produksi (HPP)';
 $breadcrumbCategory = 'Produksi';
 
 require_once __DIR__ . '/../../includes/hpp_helper.php';
+require_once __DIR__ . '/../../includes/document_pdf.php';
 
 $db = getDbConnection();
 $user = currentUser();
@@ -843,6 +844,7 @@ include __DIR__ . '/../../includes/header.php';
                                     <a href="index.php?page=production/hpp_summary&id=<?= $row['id'] ?>" class="btn btn-sm btn-primary" style="background: #EE2726; border-color: #EE2726; font-size: 11.5px; font-weight: 700; padding: 3px 10px;">
                                         Detail &amp; Verifikasi &rarr;
                                     </a>
+                                    <?= docPdfButton('production_hpp', (int)$row['id'], 'PDF A4', 'btn btn-sm btn-outline-secondary') ?>
                                 </td>
                             </tr>
                         <?php endforeach; ?>

@@ -63,7 +63,7 @@
     var TIMEOUT_SEC = <?= (int)(function_exists('getSessionTimeoutSeconds') ? getSessionTimeoutSeconds() : 900) ?>;
     var WARN_BEFORE_SEC = Math.min(60, Math.max(10, Math.floor(TIMEOUT_SEC / 3)));
     if (TIMEOUT_SEC >= 120) WARN_BEFORE_SEC = 60;
-    var CSRF_TOKEN = <?= json_encode(function_exists('generateCsrfToken') ? generateCsrfToken() : '') ?>;
+    var CSRF_TOKEN = <?= json_encode(getCsrfToken()) ?>;
     var STORAGE_ACTIVITY_KEY = 'sia_mayora_last_activity';
     var STORAGE_LOGOUT_KEY = 'sia_mayora_force_logout';
 

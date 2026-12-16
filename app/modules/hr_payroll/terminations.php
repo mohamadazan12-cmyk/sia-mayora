@@ -10,6 +10,7 @@ $breadcrumbCategory = 'SDM & Penggajian';
 
 $db = getDbConnection();
 $user = currentUser();
+require_once __DIR__ . '/../../includes/document_pdf.php';
 
 requireRole(['Administrator', 'admin', 'HR / Payroll', 'hr', 'Supervisor / Manajer', 'manager', 'manajer', 'Finance/Treasury', 'finance', 'payroll', 'umum_it']);
 // -----------------------------------------------------------------------------
@@ -270,7 +271,8 @@ include __DIR__ . '/../../includes/header.php';
                             <?= e($d['status']) ?>
                         </span>
                     </td>
-                    <td style="text-align:center;">
+                    <td style="text-align:center; white-space:nowrap;">
+                        <?= docPdfButton('employee_termination', (int)$d['id'], 'PDF A4', 'btn btn-sm btn-outline-secondary') ?>
                         <?php if ($d['status'] === 'Menunggu Persetujuan'): ?>
                             <?php if (hasRole(['Administrator', 'admin', 'Supervisor / Manajer', 'manager', 'manajer'])): ?>
                                 <div class="act-btns" style="justify-content:center;">

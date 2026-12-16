@@ -10,6 +10,9 @@ $breadcrumbCategory = 'Produksi';
 $db = getDbConnection();
 $user = currentUser();
 
+require_once __DIR__ . '/../../services/qc_service.php';
+require_once __DIR__ . '/../../includes/document_pdf.php';
+
 $pdoId = (int)($_GET['id'] ?? 0);
 if ($pdoId <= 0) {
     setFlash('error', 'ID Perintah Produksi tidak valid.');
@@ -154,32 +157,63 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $stmtJtt->execute([$jttNum, $pdoId, $empId, $opId, $workDate, $startTime, $endTime, $hoursWorked, $hourlyRate, $laborCost, $user['id'], $notes]);
             setFlash('success', "Tiket Jam Kerja (Job-Time Ticket) {$jttNum} berhasil dicatat (Rp " . number_format($laborCost, 0, ',', '.') . ").");
         } elseif ($action === 'record_qc') {
+            if (!hasRole(['Administrator', 'admin', 'qc', 'Quality Control', 'Petugas QC'])) {
+                throw new Exception('Hanya Petugas QC (Quality Control) yang berwenang mencatat hasil pemeriksaan mutu. Production Manager tidak dapat menyetujui hasil QC-nya sendiri.');
+            }
+
             $params   = trim($_POST['parameters'] ?? '');
-            $result   = trim($_POST['result'] ?? 'pass');
+            $result   = trim($_POST['result'] ?? 'pending');
             $findings = trim($_POST['findings'] ?? '');
             $notes    = trim($_POST['notes'] ?? '');
 
+            if (!in_array($result, ['pending', 'pass', 'fail', 'conditional'], true)) {
+                throw new Exception('Keputusan hasil uji QC tidak valid.');
+            }
+            if ($params === '' || $findings === '') {
+                throw new Exception('Parameter pemeriksaan dan temuan wajib diisi.');
+            }
+
             $inspNum = generateDocNumber('QC', 'qc_inspections', 'inspection_number');
 
-            $stmtQc = $db->prepare("
-                INSERT INTO qc_inspections (inspection_number, ref_type, ref_id, inspection_date, inspector_id, parameters, result, findings, notes, created_by, created_at)
-                VALUES (:inum, 'production', :pdo_id, CURDATE(), :ins_id, :params, :res, :find, :notes, :uid, NOW())
-            ");
-            $stmtQc->execute([
-                ':inum'    => $inspNum,
-                ':pdo_id'  => $pdoId,
-                ':ins_id'  => $user['id'],
-                ':params'  => $params,
-                ':res'     => $result,
-                ':find'    => $findings,
-                ':notes'   => $notes,
-                ':uid'     => $user['id'],
-            ]);
-            $qcId = $db->lastInsertId();
+            $db->beginTransaction();
+            try {
+                $stmtQc = $db->prepare("
+                    INSERT INTO qc_inspections (inspection_number, ref_type, ref_id, inspection_date, inspector_id, parameters, result, findings, notes, created_by, created_at)
+                    VALUES (:inum, 'production', :pdo_id, CURDATE(), :ins_id, :params, :res, :find, :notes, :uid, NOW())
+                ");
+                $stmtQc->execute([
+                    ':inum'    => $inspNum,
+                    ':pdo_id'  => $pdoId,
+                    ':ins_id'  => $user['id'],
+                    ':params'  => $params,
+                    ':res'     => $result,
+                    ':find'    => $findings,
+                    ':notes'   => $notes,
+                    ':uid'     => $user['id'],
+                ]);
+                $qcId = (int)$db->lastInsertId();
 
-            // Update PO status to waiting_qc or in_progress based on result
-            $newStatus = ($result === 'pass') ? 'waiting_qc' : 'rework';
-            $db->prepare("UPDATE production_orders SET status = :status, updated_at = NOW() WHERE id = :id")->execute([':status' => $newStatus, ':id' => $pdoId]);
+                if ($result === 'pending') {
+                    // Hasil belum final: tetap di antrean QC untuk diputuskan Petugas QC
+                    $db->prepare("UPDATE production_orders SET status = 'waiting_qc', updated_at = NOW(), updated_by = :uid WHERE id = :id")
+                       ->execute([':uid' => $user['id'], ':id' => $pdoId]);
+                } else {
+                    // Keputusan final: sinkronkan output, batch FEFO, move ticket, stok, dan notifikasi HPP
+                    applyQcDecisionToProduction($db, $qcId, $result, $findings, $user);
+                }
+
+                logAudit($user['id'], 'create', 'qc_inspections', $qcId, null, [
+                    'inspection_number' => $inspNum,
+                    'po_id'             => $pdoId,
+                    'result'            => $result,
+                    'source'            => 'order_detail',
+                ]);
+
+                $db->commit();
+            } catch (Exception $e) {
+                if ($db->inTransaction()) $db->rollBack();
+                throw $e;
+            }
 
             setFlash('success', "Pemeriksaan QC {$inspNum} berhasil dicatat dengan hasil: " . strtoupper($result) . ".");
         } elseif ($action === 'record_output') {
@@ -525,6 +559,7 @@ include __DIR__ . '/../../includes/header.php';
     </div>
     <div class="page-actions" style="display:flex; gap:8px; flex-wrap:wrap;">
         <a href="index.php?page=production/orders" class="btn btn-secondary">&laquo; Kembali</a>
+        <?= docPdfButton('production_order', (int)$pdo['id'], 'Cetak SPK PDF (A4)', 'btn btn-secondary') ?>
         <?php if (hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'ppic', 'produksi', 'Petugas Produksi', 'gudang', 'Petugas Gudang'])): ?>
             <a href="index.php?page=production/material_issues&tab=issue&pdo_id=<?= $pdo['id'] ?>" class="btn btn-secondary" style="font-weight: 600;">
                 📦 Pengeluaran Bahan
@@ -802,7 +837,7 @@ include __DIR__ . '/../../includes/header.php';
             </tbody>
         </table>
     </div>
-    <?php if ($pdo['status'] === 'in_progress' || $pdo['status'] === 'waiting_qc'): ?>
+    <?php if (($pdo['status'] === 'in_progress' || $pdo['status'] === 'waiting_qc') && hasRole(['Administrator', 'admin', 'qc', 'Quality Control', 'Petugas QC'])): ?>
         <div class="card-footer">
             <details>
                 <summary style="cursor: pointer; font-weight: 600; color: var(--primary);">+ Input Hasil Pemeriksaan Mutu (QC)</summary>
@@ -817,6 +852,7 @@ include __DIR__ . '/../../includes/header.php';
                         <div class="col-md-3">
                             <label class="form-label required">Keputusan Hasil Mutu</label>
                             <select name="result" class="form-control" required>
+                                <option value="pending">Catat Inspeksi (Pending &rarr; diputuskan di Antrean QC)</option>
                                 <option value="pass">Lulus QC (Pass)</option>
                                 <option value="fail">Tidak Lulus / Gagal (Fail)</option>
                                 <option value="conditional">Lulus Bersyarat (Rework)</option>
@@ -867,7 +903,7 @@ include __DIR__ . '/../../includes/header.php';
                             <td><?= formatDateTime($mt['move_date']) ?></td>
                             <td class="text-right" style="font-weight: 700;"><?= formatNumber($mt['qty_moved']) ?></td>
                             <td><?= e($mt['transferred_by_name'] ?: 'Operator') ?></td>
-                            <td><span class="badge badge-success">✓ Diterima</span></td>
+                            <td><span class="badge badge-success">✓ Diterima</span> <?= docPdfButton('move_ticket', (int)$mt['id'], 'PDF A4', 'btn btn-sm btn-outline-secondary') ?></td>
                         </tr>
                     <?php endforeach; ?>
                 <?php endif; ?>

@@ -5,6 +5,7 @@
  */
 
 require_once __DIR__ . '/../../services/payroll_service.php';
+require_once __DIR__ . '/../../includes/document_pdf.php';
 
 // Helper functions for Indonesian PTKP & PPh 21 Calculation (UU HPP & PP 58/2023)
 if (!function_exists('getAnnualPtkp')) {
@@ -616,6 +617,9 @@ include __DIR__ . '/../../includes/header.php';
         <a href="index.php?page=hr_payroll/approvals" class="btn btn-secondary">
             Persetujuan &amp; Otorisasi Gaji &rarr;
         </a>
+        <?php if ($selectedPeriod): ?>
+            <?= docPdfButton('payroll_period', (int)$selectedPeriod['id'], 'Rekap Periode PDF A4', 'btn btn-outline-secondary') ?>
+        <?php endif; ?>
     </div>
 </div>
 
@@ -845,6 +849,7 @@ include __DIR__ . '/../../includes/header.php';
                                     </td>
                                     <td class="text-center" style="white-space:nowrap;">
                                         <button type="button" class="btn btn-sm btn-secondary" onclick='openPayrollDetailModal(<?= $jsonPayload ?>)'>Detail Gaji</button>
+                                        <?= docPdfButton('payroll_record', (int)$rec['id'], 'Slip A4', 'btn btn-sm btn-outline-secondary') ?>
                                         <?php if ($canEditSalaryRole && $isPeriodEditable): ?>
                                             <button type="button" class="btn btn-sm btn-primary" onclick='openEditSalaryModal(<?= $jsonPayload ?>)'>Edit Gaji</button>
                                         <?php endif; ?>

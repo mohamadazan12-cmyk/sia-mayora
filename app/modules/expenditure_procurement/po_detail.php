@@ -193,6 +193,7 @@ $stmtGr = $db->prepare("
 $stmtGr->execute([':po_id' => $poId]);
 $receipts = $stmtGr->fetchAll();
 
+require_once __DIR__ . '/../../includes/document_pdf.php';
 include __DIR__ . '/../../includes/header.php';
 ?>
 
@@ -202,6 +203,7 @@ include __DIR__ . '/../../includes/header.php';
         <div class="page-subtitle">Status: <?= getStatusBadge($po['status']) ?> &bull; Tanggal PO: <?= formatDate($po['po_date']) ?></div>
     </div>
     <div class="page-actions" style="display: flex; gap: 8px; flex-wrap: wrap;">
+        <?= docPdfButton('purchase_order', (int)$po['id']) ?>
         <?php if ($canManagePo): ?>
             <a href="index.php?page=expenditure_procurement/po" class="btn btn-secondary">&laquo; Kembali</a>
         <?php else: ?>

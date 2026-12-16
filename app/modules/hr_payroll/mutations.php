@@ -9,6 +9,7 @@ $pageTitle = 'Persetujuan Mutasi & Promosi';
 $breadcrumbCategory = 'SDM & Penggajian';
 
 $db = getDbConnection();
+require_once __DIR__ . '/../../includes/document_pdf.php';
 $user = currentUser();
 
 // Autorisasi: Admin, Manager, dan HR berhak melihat modul ini
@@ -177,8 +178,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // -----------------------------------------------------------------------------
 // Ambil semua data usulan
 $sql = "
-    SELECT 
-        m.*,
+    SELECT
+        m.id AS mutation_id, m.*,
         k.full_name AS nama_karyawan,
         k.code AS kode_karyawan,
         d_old.name AS dep_lama,
@@ -289,7 +290,8 @@ include __DIR__ . '/../../includes/header.php';
                             <?= e($d['status']) ?>
                         </span>
                     </td>
-                    <td style="text-align:center;">
+                    <td style="text-align:center; white-space:nowrap;">
+                        <?= docPdfButton('employee_mutation', (int)$d['mutation_id'], 'PDF A4', 'btn btn-sm btn-outline-secondary') ?>
                         <?php if ($d['status'] === 'Menunggu'): ?>
                             <?php if (hasRole(['Administrator', 'admin', 'Supervisor / Manajer', 'manager', 'manajer'])): ?>
                                 <div class="act-btns" style="justify-content:center;">

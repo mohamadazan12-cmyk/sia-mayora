@@ -12,6 +12,7 @@ $breadcrumbCategory = 'Pengeluaran';
 
 $db = getDbConnection();
 $user = currentUser();
+require_once __DIR__ . '/../../includes/document_pdf.php';
 $canCreate = hasRole(['Supervisor/Manajer', 'Supervisor / Manajer', 'Administrator', 'Finance/Treasury', 'manajer', 'manager', 'admin', 'finance']);
 $canVoid   = $canCreate;
 
@@ -477,6 +478,7 @@ include __DIR__ . '/../../includes/header.php';
                                         data-payment="<?= htmlspecialchars($detailPayload, ENT_QUOTES, 'UTF-8') ?>">
                                     Detail
                                 </button>
+                                <?= docPdfButton('supplier_payment', $pid, 'PDF A4', 'btn btn-sm btn-outline-secondary') ?>
                                 <?php if ($canVoid && $p['status'] !== 'cancelled'): ?>
                                     <button type="button"
                                             class="btn btn-sm btn-danger btn-payment-void"

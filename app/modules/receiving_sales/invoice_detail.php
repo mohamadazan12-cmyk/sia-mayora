@@ -179,6 +179,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action_cancel'])) {
     }
 }
 
+require_once __DIR__ . '/../../includes/document_pdf.php';
 include __DIR__ . '/../../includes/header.php';
 ?>
 
@@ -292,9 +293,7 @@ include __DIR__ . '/../../includes/header.php';
             <div class="page-subtitle">Pelanggan: <strong><?= e($invoice['customer_name']) ?></strong> &bull; Ref. SO: <?= e($invoice['so_number']) ?></div>
         </div>
         <div class="page-actions" style="display:flex; gap:10px;">
-            <button onclick="window.print()" class="btn btn-secondary">
-                🖨️ Cetak Faktur Penjualan
-            </button>
+            <?= docPdfButton('sales_invoice', (int)$invId, 'Cetak Faktur A4', 'btn btn-secondary') ?>
             <?php if ((float)$invoice['balance'] > 0 && $invoice['status'] !== 'cancelled' && hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'finance', 'Finance/Treasury'])): ?>
                 <a href="index.php?page=receiving_sales/receipt_create&customer_id=<?= $invoice['customer_id'] ?>&invoice_id=<?= $invId ?>" class="btn btn-primary">
                     💰 Catat Penerimaan Kas / Pelunasan

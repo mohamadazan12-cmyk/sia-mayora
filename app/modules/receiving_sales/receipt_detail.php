@@ -152,6 +152,7 @@ $stmtJe = $db->prepare("
 $stmtJe->execute([':id' => $receiptId]);
 $journalLines = $stmtJe->fetchAll();
 
+require_once __DIR__ . '/../../includes/document_pdf.php';
 include __DIR__ . '/../../includes/header.php';
 ?>
 
@@ -243,9 +244,7 @@ include __DIR__ . '/../../includes/header.php';
             <div class="page-subtitle">Pelanggan: <strong><?= e($receipt['customer_name']) ?></strong> &bull; Jumlah: <strong style="color:#16a34a;"><?= formatRupiah((float)$receipt['total_amount']) ?></strong></div>
         </div>
         <div class="page-actions" style="display:flex; gap:10px; flex-wrap: wrap;">
-            <button onclick="window.print()" class="btn btn-secondary">
-                🖨️ Cetak Bukti Kwitansi
-            </button>
+            <?= docPdfButton('customer_receipt', (int)$receiptId, 'Cetak Bukti A4', 'btn btn-secondary') ?>
             <?php if ($receipt['status'] !== 'cancelled'): ?>
                 <button type="button" class="btn btn-danger" onclick="openModal('cancel-rc-modal')">
                     ✕ Batalkan Kwitansi &amp; Balikkan Jurnal

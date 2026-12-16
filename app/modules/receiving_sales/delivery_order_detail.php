@@ -284,6 +284,7 @@ $stmtInv = $db->prepare("SELECT id, invoice_number, total_amount, status FROM sa
 $stmtInv->execute([':do_id' => $doId]);
 $existingInvoice = $stmtInv->fetch();
 
+require_once __DIR__ . '/../../includes/document_pdf.php';
 include __DIR__ . '/../../includes/header.php';
 ?>
 
@@ -372,9 +373,7 @@ include __DIR__ . '/../../includes/header.php';
             <div class="page-subtitle">Ref. Sales Order: <a href="index.php?page=receiving_sales/sales_order_detail&id=<?= $do['sales_order_id'] ?>"><strong><?= e($do['so_number']) ?></strong></a> &bull; Pelanggan: <?= e($do['customer_name']) ?></div>
         </div>
         <div class="page-actions" style="display:flex; gap:10px;">
-            <button onclick="window.print()" class="btn btn-secondary">
-                🖨️ Cetak Surat Jalan
-            </button>
+            <?= docPdfButton('delivery_order', (int)$doId, 'Cetak Surat Jalan A4', 'btn btn-secondary') ?>
             <?php if (in_array($do['status'], ['shipped', 'delivered']) && !$existingInvoice && hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'finance', 'Finance/Treasury'])): ?>
                 <a href="index.php?page=receiving_sales/invoice_create&do_id=<?= $do['id'] ?>" class="btn btn-primary">
                     + Terbitkan Faktur Penjualan

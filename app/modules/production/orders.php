@@ -8,6 +8,7 @@ $pageTitle = 'Perintah Kerja Produksi';
 $breadcrumbCategory = 'Produksi';
 
 $db = getDbConnection();
+require_once __DIR__ . '/../../includes/document_pdf.php';
 
 $search = trim($_GET['q'] ?? '');
 $status = trim($_GET['status'] ?? '');
@@ -160,6 +161,7 @@ include __DIR__ . '/../../includes/header.php';
                                 <a href="index.php?page=production/order_detail&id=<?= $ord['id'] ?>" class="btn btn-sm btn-secondary">
                                     Detail
                                 </a>
+                                <?= docPdfButton('production_order', (int)$ord['id'], 'PDF A4', 'btn btn-sm btn-outline-secondary') ?>
                                 <?php if (in_array($ord['status'], ['draft', 'pending_approval']) && hasRole(['admin', 'Administrator', 'manager', 'manajer', 'Supervisor/Manajer', 'Supervisor / Manajer', 'ppic', 'produksi', 'Petugas Produksi'])): ?>
                                     <a href="index.php?page=production/order_create&id=<?= $ord['id'] ?>" class="btn btn-sm btn-primary">
                                         Edit

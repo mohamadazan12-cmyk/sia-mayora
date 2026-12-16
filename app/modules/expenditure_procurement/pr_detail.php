@@ -255,6 +255,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 // Fetch approval history
 $approvalHistory = ApprovalService::getHistory('purchase_requisition', $prId);
 
+require_once __DIR__ . '/../../includes/document_pdf.php';
 include __DIR__ . '/../../includes/header.php';
 ?>
 
@@ -265,6 +266,7 @@ include __DIR__ . '/../../includes/header.php';
     </div>
     <div class="page-actions" style="display: flex; gap: 8px; flex-wrap: wrap;">
         <a href="index.php?page=expenditure_procurement/pr" class="btn btn-secondary">&laquo; Kembali</a>
+        <?= docPdfButton('purchase_requisition', (int)$pr['id']) ?>
         <?php if ($canEditPr): ?>
             <a href="index.php?page=expenditure_procurement/pr_create&id=<?= $pr['id'] ?>" class="btn btn-warning">
                 ✏️ Edit PR
