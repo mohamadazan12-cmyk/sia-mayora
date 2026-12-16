@@ -34,7 +34,7 @@ function docPdfIsAuthorized($status): bool {
         'approved', 'issued', 'posted', 'verified', 'paid', 'partially_paid', 'partially_received',
         'completed', 'closed', 'transferred', 'accepted', 'applied', 'received', 'matched', 'dibayar',
         'delivered', 'shipped', 'pass', 'selesai', 'disetujui',
-        'final', 'active',
+        'final', 'active', 'passed', 'partially_accepted', 'ordered', 'overdue',
     ];
     return in_array($s, $approved, true);
 }
@@ -56,7 +56,9 @@ function docPdfStatusLabel($status): string {
         'menunggu persetujuan' => 'MENUNGGU PERSETUJUAN', 'disetujui' => 'DISETUJUI', 'dibayar' => 'DIBAYAR',
         'rework' => 'REWORK', 'inspecting' => 'INSPEKSI', 'partially_accepted' => 'DITERIMA SEBAGIAN',
         'void' => 'DIBATALKAN', 'expired' => 'KEDALUWARSA', 'selesai' => 'SELESAI',
-        'menunggu' => 'MENUNGGU', 'ditolak' => 'DITOLAK',
+        'menunggu' => 'MENUNGGU', 'ditolak' => 'DITOLAK', 'pending' => 'MENUNGGU',
+        'passed' => 'LOLOS QC', 'failed' => 'GAGAL QC', 'ordered' => 'DIPESAN', 'overdue' => 'JATUH TEMPO',
+        'in_transit' => 'DALAM PERJALANAN', 'revision' => 'REVISI', 'calculating' => 'DALAM PERHITUNGAN',
     ];
     if ($s === '') return 'TANPA STATUS';
     return $map[$s] ?? strtoupper(str_replace('_', ' ', $s));
@@ -91,39 +93,66 @@ function docPdfApproval(PDO $db, string $entityType, int $entityId): ?array {
         FROM approvals a
         LEFT JOIN users u ON a.approved_by = u.id
         LEFT JOIN roles r ON u.role_id = r.id
-        WHERE a.entity_type = :et AND a.entity_id = :eid AND a.decision = 'approved'
+        WHERE a.entity_type = :et AND a.entity_id = :eid
         ORDER BY a.id DESC LIMIT 1
     ", [':et' => $entityType, ':eid' => $entityId]);
-    return $row ?: null;
+    return ($row['decision'] ?? '') === 'approved' ? $row : null;
 }
 
-function docPdfPayrollApproval(PDO $db, int $periodId): ?array {
-    return docPdfFetchOne($db, "
+function docPdfPayrollApproval(PDO $db, int $periodId, string $stage = 'finance_approval'): ?array {
+    $row = docPdfFetchOne($db, "
         SELECT pa.*, u.full_name, r.role_name
         FROM payroll_approvals pa
         LEFT JOIN users u ON pa.decided_by = u.id
         LEFT JOIN roles r ON u.role_id = r.id
-        WHERE pa.payroll_period_id = :id AND pa.approval_type = 'finance_approval' AND pa.status = 'approved'
+        WHERE pa.payroll_period_id = :id AND pa.approval_type = :stage
         ORDER BY pa.id DESC LIMIT 1
-    ", [':id' => $periodId]);
+    ", [':id' => $periodId, ':stage' => $stage]);
+    return ($row['status'] ?? '') === 'approved' ? $row : null;
 }
 
-function docPdfSigner(string $role, ?array $user, bool $authorized, string $fallbackTitle = '-'): array {
-    $name = $user['full_name'] ?? '';
-    $title = $user['role_name'] ?? $fallbackTitle;
+// 'signed' controls a demo mark only. Never infer an actor from a job title or the viewer.
+function docPdfSigner(string $role, ?array $user, bool $authorized, ?string $at = null): array {
+    $id = (int)($user['id'] ?? 0);
+    $name = trim((string)($user['full_name'] ?? ''));
+    $title = trim((string)($user['role_name'] ?? ''));
     return [
-        'role'     => $role,
-        'name'     => $name !== '' ? $name : 'Belum tercatat',
-        'title'    => $title !== '' ? $title : $fallbackTitle,
-        'signed'   => ($authorized && $name !== ''),
+        'role' => $role, 'actor_id' => $id, 'at' => $at,
+        'name' => $name !== '' ? $name : ($id ? 'Nama tidak tersedia' : 'Belum tercatat'),
+        'title' => $title !== '' ? $title : ($id ? 'Peran tidak tercatat' : ''),
+        'signed' => $authorized && $id > 0 && $name !== '',
     ];
 }
 
-function docPdfSignerFromApproval(string $role, ?array $approval, bool $authorized, string $fallbackTitle = '-'): array {
-    if ($approval && !empty($approval['full_name'])) {
-        return docPdfSigner($role, $approval, $authorized, $fallbackTitle);
+function docPdfSignerFromApproval(string $role, ?array $approval, bool $authorized): array {
+    // The row ID identifies the decision, not the person.
+    $actor = $approval['approved_by'] ?? $approval['decided_by'] ?? 0;
+    return docPdfSigner($role, ['id' => $actor] + ($approval ?? []), $authorized, $approval['decided_at'] ?? null);
+}
+
+function docPdfPayrollSigners(PDO $db, int $periodId, bool $authorized): array {
+    $review = docPdfPayrollApproval($db, $periodId, 'hr_review');
+    $finance = docPdfPayrollApproval($db, $periodId);
+    if ($review && $finance && $review['id'] > $finance['id']) $finance = null;
+    return [
+        docPdfSignerFromApproval('Peninjau Periode (HR)', $review, $authorized),
+        docPdfSignerFromApproval('Persetujuan Periode (Keuangan)', $finance, $authorized),
+    ];
+}
+
+function docPdfFinalizeEvidence(array $doc): array {
+    $doc['authorized'] = docPdfIsAuthorized($doc['status']);
+    $counts = array_count_values(array_column($doc['signatures'], 'actor_id'));
+    foreach ($doc['signatures'] as &$entry) {
+        $id = $entry['actor_id'];
+        if (!$doc['authorized']) $entry['signed'] = false;
+        if ($id && $counts[$id] > 1) {
+            $entry['signed'] = false;
+            $doc['evidence_note'] = 'Akun yang sama tercatat pada beberapa tahap. Catatan ini bukan bukti persetujuan independen.';
+        }
     }
-    return ['role' => $role, 'name' => 'Belum tercatat', 'title' => $fallbackTitle, 'signed' => false];
+    unset($entry);
+    return $doc;
 }
 
 /**
@@ -257,9 +286,8 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $auth = docPdfIsAuthorized($row['status']);
             $approval = docPdfApproval($db, 'sales_order', $id);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Petugas Penjualan'),
-                docPdfSignerFromApproval('Diperiksa Oleh', $approval, $auth, 'Supervisor Penjualan'),
-                docPdfSignerFromApproval('Disetujui Oleh', $approval, $auth, 'Manager Penjualan'),
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at'] ?? null),
+                docPdfSignerFromApproval('Disetujui Oleh', $approval, $auth),
             ];
             break;
         }
@@ -309,9 +337,7 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $doc['notes'] = $row['notes'];
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Petugas Gudang'),
-                ['role' => 'Diperiksa Oleh', 'name' => $row['driver_name'] ?: 'Belum tercatat', 'title' => 'Pengemudi / Ekspedisi', 'signed' => $auth && !empty($row['driver_name'])],
-                ['role' => 'Disetujui Oleh', 'name' => $row['recipient_name'] ?: 'Belum tercatat', 'title' => 'Penerima Barang', 'signed' => $auth && !empty($row['recipient_name'])],
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at'] ?? null),
             ];
             break;
         }
@@ -382,9 +408,8 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $doc['notes'] = $row['notes'];
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Petugas Penjualan'),
-                docPdfSignerFromApproval('Diperiksa Oleh', docPdfApproval($db, 'sales_invoice', $id), $auth, 'Supervisor Keuangan'),
-                docPdfSignerFromApproval('Disetujui Oleh', docPdfApproval($db, 'sales_invoice', $id), $auth, 'Manager Keuangan'),
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at'] ?? null),
+                docPdfSignerFromApproval('Disetujui Oleh', docPdfApproval($db, 'sales_invoice', $id), $auth),
             ];
             break;
         }
@@ -433,9 +458,8 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $doc['notes'] = $row['notes'];
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Kasir / Petugas Penjualan'),
-                docPdfSigner('Diperiksa Oleh', docPdfUser($db, $row['verified_by']), $auth, 'Staff Keuangan'),
-                docPdfSignerFromApproval('Disetujui Oleh', docPdfApproval($db, 'customer_receipt', $id), $auth, 'Manager Keuangan'),
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at'] ?? null),
+                docPdfSigner('Diverifikasi Oleh', docPdfUser($db, $row['verified_by']), $auth && !empty($row['verified_at']), $row['verified_at']),
             ];
             break;
         }
@@ -469,9 +493,9 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $doc['totals'] = [['label' => 'Total Nota Kredit', 'value' => $money($row['amount']), 'strong' => true]];
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Petugas Penjualan'),
-                docPdfSignerFromApproval('Diperiksa Oleh', docPdfApproval($db, 'customer_return', (int)$row['customer_return_id']), $auth, 'Supervisor Penjualan'),
-                docPdfSignerFromApproval('Disetujui Oleh', docPdfApproval($db, 'customer_return', (int)$row['customer_return_id']), $auth, 'Manager Keuangan'),
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at'] ?? null),
+                docPdfSignerFromApproval('Persetujuan Retur', !empty($row['customer_return_id'])
+                    ? docPdfApproval($db, 'customer_return', (int)$row['customer_return_id']) : null, $auth),
             ];
             break;
         }
@@ -520,9 +544,8 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $doc['notes'] = $row['notes'];
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by'] ?: $row['requested_by']), $auth, 'Pemohon'),
-                docPdfSignerFromApproval('Diperiksa Oleh', docPdfApproval($db, 'purchase_requisition', $id), $auth, 'Supervisor Pengadaan'),
-                docPdfSignerFromApproval('Disetujui Oleh', docPdfApproval($db, 'purchase_requisition', $id), $auth, 'Manager Pengadaan'),
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at'] ?? null),
+                docPdfSignerFromApproval('Disetujui Oleh', docPdfApproval($db, 'purchase_requisition', $id), $auth),
             ];
             break;
         }
@@ -574,9 +597,8 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $doc['notes'] = $row['notes'];
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Staff Pengadaan'),
-                docPdfSignerFromApproval('Diperiksa Oleh', docPdfApproval($db, 'purchase_order', $id), $auth, 'Supervisor Pengadaan'),
-                docPdfSignerFromApproval('Disetujui Oleh', docPdfApproval($db, 'purchase_order', $id), $auth, 'Manager Pengadaan'),
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at'] ?? null),
+                docPdfSignerFromApproval('Disetujui Oleh', docPdfApproval($db, 'purchase_order', $id), $auth),
             ];
             break;
         }
@@ -629,13 +651,12 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             }
             $doc['notes'] = $row['notes'];
             $auth = docPdfIsAuthorized($row['status']);
-            $qcUser = !empty($items[0]['qc_inspection_id'])
-                ? docPdfFetchOne($db, 'SELECT u.id, u.full_name, r.role_name FROM qc_inspections q JOIN users u ON q.inspector_id = u.id LEFT JOIN roles r ON u.role_id = r.id WHERE q.id = :id', [':id' => (int)$items[0]['qc_inspection_id']])
-                : null;
+            $qc = docPdfFetchOne($db, "SELECT inspector_id, result, inspection_number, inspection_date FROM qc_inspections
+                WHERE ref_type = 'goods_receipt' AND ref_id = :id ORDER BY id DESC LIMIT 1", [':id' => $id]);
+            if ($qc) $doc['meta'][] = ['label' => 'QC Penerimaan', 'value' => $qc['inspection_number'] . ' · ' . docPdfStatusLabel($qc['result'])];
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Petugas Gudang'),
-                docPdfSigner('Diperiksa Oleh', $qcUser, $auth, 'Petugas QC'),
-                ['role' => 'Disetujui Oleh', 'name' => 'Belum tercatat', 'title' => 'Supervisor Gudang', 'signed' => false],
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at']),
+                docPdfSigner('Inspektur QC Penerimaan', docPdfUser($db, $qc['inspector_id'] ?? null), $auth && ($qc['result'] ?? '') === 'pass', $qc['inspection_date'] ?? null),
             ];
             break;
         }
@@ -675,10 +696,13 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             ];
             $doc['notes'] = $row['notes'];
             $auth = docPdfIsAuthorized($row['status']);
+            $match = docPdfFetchOne($db, 'SELECT verified_by, verified_at, match_status FROM three_way_matches
+                WHERE supplier_invoice_id = :id ORDER BY id DESC LIMIT 1', [':id' => $id]);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Staff Pengadaan'),
-                docPdfSignerFromApproval('Diperiksa Oleh', docPdfApproval($db, 'supplier_invoice', $id), $auth, 'Supervisor Keuangan'),
-                docPdfSignerFromApproval('Disetujui Oleh', docPdfApproval($db, 'supplier_invoice', $id), $auth, 'Manager Keuangan'),
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at']),
+                docPdfSigner('Verifikasi Tiga Dokumen', docPdfUser($db, $match['verified_by'] ?? null),
+                    $auth && !empty($match['verified_at']) && $match['match_status'] === 'matched', $match['verified_at'] ?? null),
+                docPdfSignerFromApproval('Disetujui Oleh', docPdfApproval($db, 'supplier_invoice', $id), $auth),
             ];
             break;
         }
@@ -724,9 +748,9 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $doc['notes'] = $row['notes'];
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Staff Keuangan'),
-                ['role' => 'Diperiksa Oleh', 'name' => 'Belum tercatat', 'title' => 'Supervisor Keuangan', 'signed' => false],
-                ['role' => 'Disetujui Oleh', 'name' => 'Belum tercatat', 'title' => 'Manager Keuangan', 'signed' => false],
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at']),
+                docPdfSignerFromApproval('Persetujuan Permintaan Bayar', !empty($row['payment_request_id'])
+                    ? docPdfApproval($db, 'payment_request', (int)$row['payment_request_id']) : null, $auth),
             ];
             break;
         }
@@ -758,9 +782,9 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $doc['totals'] = [['label' => 'Total Nota Debit', 'value' => $money($row['amount']), 'strong' => true]];
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Staff Pengadaan'),
-                docPdfSigner('Diperiksa Oleh', docPdfUser($db, $row['approved_by']), $auth, 'Supervisor Keuangan'),
-                docPdfSigner('Disetujui Oleh', docPdfUser($db, $row['posted_by']), $auth, 'Manager Keuangan'),
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at']),
+                docPdfSigner('Disetujui Oleh', docPdfUser($db, $row['approved_by']), $auth && !empty($row['approved_at']), $row['approved_at']),
+                docPdfSigner('Diposting Oleh', docPdfUser($db, $row['posted_by']), $row['status'] === 'applied' && !empty($row['posted_at']), $row['posted_at']),
             ];
             break;
         }
@@ -818,9 +842,8 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $doc['notes'] = trim(($row['instructions'] ?: '') . ($row['notes'] ? ' | ' . $row['notes'] : ''));
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Production Manager'),
-                docPdfSignerFromApproval('Diperiksa Oleh', docPdfApproval($db, 'production_order', $id), $auth, 'Supervisor Produksi'),
-                docPdfSignerFromApproval('Disetujui Oleh', docPdfApproval($db, 'production_order', $id), $auth, 'Manager Produksi'),
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at']),
+                docPdfSignerFromApproval('Disetujui Oleh', docPdfApproval($db, 'production_order', $id), $auth),
             ];
             break;
         }
@@ -873,9 +896,8 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $doc['notes'] = $row['notes'];
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['requested_by']), $auth, 'Production Manager'),
-                docPdfSigner('Diperiksa Oleh', docPdfUser($db, $row['approved_by']), $auth, 'Supervisor Gudang'),
-                ['role' => 'Disetujui Oleh', 'name' => 'Belum tercatat', 'title' => 'Manager Produksi', 'signed' => false],
+                docPdfSigner('Diminta Oleh', docPdfUser($db, $row['requested_by']), $auth, $row['created_at']),
+                docPdfSigner('Disetujui Oleh', docPdfUser($db, $row['approved_by']), $auth && !empty($row['approved_at']), $row['approved_at']),
             ];
             break;
         }
@@ -929,9 +951,7 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $doc['notes'] = $row['notes'];
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Petugas Gudang'),
-                ['role' => 'Diperiksa Oleh', 'name' => 'Belum tercatat', 'title' => 'Supervisor Gudang', 'signed' => false],
-                ['role' => 'Disetujui Oleh', 'name' => 'Belum tercatat', 'title' => 'Manager Produksi', 'signed' => false],
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at']),
             ];
             break;
         }
@@ -974,10 +994,12 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $doc['totals'] = [['label' => 'Total Good Output', 'value' => $qty($row['qty_good']) . ' ' . ($row['unit_name'] ?: ''), 'strong' => true]];
             $doc['notes'] = $row['notes'];
             $auth = docPdfIsAuthorized($row['status']);
+            $qc = docPdfFetchOne($db, "SELECT inspector_id, result, inspection_date FROM qc_inspections
+                WHERE id = :qc AND ref_type = 'production' AND ref_id = :order_id",
+                [':qc' => $row['qc_inspection_id'], ':order_id' => $row['production_order_id']]);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Supervisor Produksi'),
-                docPdfSignerFromApproval('Diperiksa Oleh', docPdfApproval($db, 'production_output', $id), $auth, 'Petugas QC'),
-                docPdfSignerFromApproval('Disetujui Oleh', docPdfApproval($db, 'production_output', $id), $auth, 'Manager Produksi'),
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at']),
+                docPdfSigner('Inspektur QC', docPdfUser($db, $qc['inspector_id'] ?? null), $auth && ($qc['result'] ?? '') === 'pass', $qc['inspection_date'] ?? null),
             ];
             break;
         }
@@ -1011,8 +1033,8 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $doc['notes'] = $row['notes'];
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['transferred_by']), $auth, 'Operator Produksi'),
-                docPdfSigner('Diperiksa Oleh', docPdfUser($db, $row['received_by']), $auth, 'Petugas Stasiun Tujuan'),
+                docPdfSigner('Dipindahkan Oleh', docPdfUser($db, $row['transferred_by']), $auth, $row['move_date']),
+                docPdfSigner('Penerima Tercatat', docPdfUser($db, $row['received_by']), false),
             ];
             break;
         }
@@ -1030,7 +1052,7 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             ", [':id' => $id]);
             if (!$row) return null;
             $doc['title'] = 'LAPORAN PEMERIKSAAN MUTU';
-            $doc['subtitle'] = 'Quality Control Report / Sertifikat Rilis';
+            $doc['subtitle'] = $row['result'] === 'pass' ? 'Quality Control Report / Sertifikat Rilis' : 'Quality Control Report';
             $doc['number'] = $row['inspection_number'];
             $doc['date'] = $row['inspection_date'];
             $doc['status'] = $row['result'];
@@ -1052,7 +1074,7 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             ];
             $auth = docPdfIsAuthorized($row['result']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['inspector_id']), $auth, 'Petugas QC'),
+                docPdfSigner('Inspektur QC', docPdfUser($db, $row['inspector_id']), $auth, $row['inspection_date']),
             ];
             break;
         }
@@ -1103,9 +1125,8 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             ];
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Production Manager'),
-                docPdfSignerFromApproval('Diperiksa Oleh', docPdfApproval($db, 'production_hpp', $id), $auth, 'Staff Finance'),
-                docPdfSignerFromApproval('Disetujui Oleh', docPdfApproval($db, 'production_hpp', $id), $auth, 'Manager Keuangan'),
+                docPdfSigner('Pembuat SPK', docPdfUser($db, $row['created_by']), false, $row['created_at']),
+                docPdfSignerFromApproval('Persetujuan HPP', docPdfApproval($db, 'production_hpp', $id), $auth),
             ];
             break;
         }
@@ -1148,9 +1169,9 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             ];
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Karyawan'),
-                docPdfSigner('Diperiksa Oleh', ['full_name' => $row['hr_name'], 'role_name' => 'HR / Payroll'], $auth, 'HR / Payroll'),
-                docPdfSigner('Disetujui Oleh', ['full_name' => $row['decider_name'], 'role_name' => 'Atasan Langsung'], $auth, 'Atasan Langsung'),
+                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, $row['created_at']),
+                docPdfSigner('Verifikasi HR', docPdfUser($db, $row['hr_verified_by']), $auth && !empty($row['hr_verified_at']), $row['hr_verified_at']),
+                docPdfSigner('Keputusan Oleh', docPdfUser($db, $row['decided_by']), $auth && !empty($row['decided_at']), $row['decided_at']),
             ];
             break;
         }
@@ -1207,17 +1228,9 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
                 ['label' => 'Total Gaji Bersih (Take Home Pay)', 'value' => $money($sumNet), 'strong' => true],
             ];
             $auth = docPdfIsAuthorized($row['status']);
-            $approval = docPdfFetchOne($db, "
-                SELECT pa.*, u.full_name, r.role_name FROM payroll_approvals pa
-                LEFT JOIN users u ON pa.decided_by = u.id LEFT JOIN roles r ON u.role_id = r.id
-                WHERE pa.payroll_period_id = :id AND pa.approval_type = 'finance_approval' AND pa.status = 'approved'
-                ORDER BY pa.id DESC LIMIT 1
-            ", [':id' => $id]);
-            $doc['signatures'] = [
-                docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'Staff Payroll'),
-                ['role' => 'Diperiksa Oleh', 'name' => $approval['full_name'] ?? 'Belum tercatat', 'title' => 'Finance', 'signed' => $auth && !empty($approval['full_name'])],
-                ['role' => 'Disetujui Oleh', 'name' => $approval['full_name'] ?? 'Belum tercatat', 'title' => 'Manager / Direksi', 'signed' => $auth && !empty($approval['full_name'])],
-            ];
+            $doc['signatures'] = array_merge([
+                docPdfSigner('Pembuat Periode', docPdfUser($db, $row['created_by']), false, $row['created_at']),
+            ], docPdfPayrollSigners($db, $id, $auth));
             break;
         }
 
@@ -1286,8 +1299,7 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $auth = docPdfIsAuthorized($row['period_status']);
             $doc['signatures'] = [
                 docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by'] ?? null), false, 'Staff Payroll'),
-                docPdfSignerFromApproval('Diperiksa Oleh', docPdfPayrollApproval($db, (int)$row['payroll_period_id']), $auth, 'HR / Payroll Manager'),
-                docPdfSignerFromApproval('Disetujui Oleh', docPdfPayrollApproval($db, (int)$row['payroll_period_id']), $auth, 'Finance'),
+                ...docPdfPayrollSigners($db, (int)$row['payroll_period_id'], $auth),
             ];
             break;
         }
@@ -1333,7 +1345,7 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
                 docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'HR / Payroll'),
-                docPdfSigner('Disetujui Oleh', docPdfUser($db, $row['decided_by']), $auth, 'Atasan Langsung'),
+                docPdfSigner('Keputusan Oleh', docPdfUser($db, $row['decided_by']), $auth && !empty($row['decided_at']), $row['decided_at']),
             ];
             break;
         }
@@ -1376,7 +1388,7 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = [
                 docPdfSigner('Dibuat Oleh', docPdfUser($db, $row['created_by']), $auth, 'HR / Payroll'),
-                docPdfSigner('Disetujui Oleh', docPdfUser($db, $row['decided_by']), $auth, 'Supervisor / Manager HRD'),
+                docPdfSigner('Keputusan Oleh', docPdfUser($db, $row['decided_by']), $auth && !empty($row['decided_at']), $row['decided_at']),
             ];
             break;
         }
@@ -1385,8 +1397,17 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             return null;
     }
 
-    $doc['authorized'] = docPdfIsAuthorized($doc['status']);
-    return $doc;
+    if ($type === 'debit_memo') {
+        $ids = array_map(static function ($s) { return (int)($s['actor_id'] ?? 0); }, $doc['signatures']);
+        if ($ids[0] > 0 && $ids[0] === $ids[1] && $ids[1] === $ids[2]) {
+            $doc['evidence_note'] = 'Catatan historis: akun yang sama tercatat membuat, menyetujui, dan mem-posting nota. Tidak ada bukti persetujuan independen; cetakan ini tidak mengesahkannya.';
+            $doc['simulation_ink'] = true;
+            $doc['simulation_label'] = 'SIMULASI VISUAL — BUKAN TANDA TANGAN';
+            foreach ($doc['signatures'] as &$s) $s['signed'] = false;
+            unset($s);
+        }
+    }
+    return docPdfFinalizeEvidence($doc);
 }
 
 /**
@@ -1444,21 +1465,24 @@ function docPdfRender(array $doc, string $backUrl = ''): string {
     $sigHtml = '';
     $sigs = array_slice($doc['signatures'], 0, 3);
     $cols = max(1, count($sigs));
-    $sigHtml .= '<table class="signatures"><tr>';
+    $sigHtml .= '<div class="evidence-heading">Catatan peran dan pelaku tercatat</div><table class="signatures"><tr>';
     foreach ($sigs as $s) {
         $sigHtml .= '<td style="width:' . (100 / $cols) . '%;">';
         $sigHtml .= '<div class="sig-role">' . $e($s['role']) . '</div>';
         $sigHtml .= '<div class="sig-area">';
-        if (!empty($s['signed'])) {
-            $sigHtml .= '<div class="sig-script">' . $e($s['name']) . '</div>';
-            $sigHtml .= '<div class="sig-demo">Tanda Tangan Demo</div>';
+        if (!empty($s['signed']) || (!empty($doc['simulation_ink']) && !empty($s['actor_id']))) {
+            $sigHtml .= '<div class="sig-script" aria-label="Tanda visual simulasi, bukan tanda tangan">' . $e($s['name']) . '</div>';
+            $sigHtml .= '<div class="sig-demo">' . (!empty($s['signed']) ? 'SIMULASI VISUAL — BUKAN TANDA TANGAN' : 'REKAMAN AKTOR — SIMULASI, BUKAN PERSETUJUAN INDEPENDEN') . '</div>';
         }
         $sigHtml .= '</div>';
         $sigHtml .= '<div class="sig-name">' . $e($s['name']) . '</div>';
         $sigHtml .= '<div class="sig-title">' . $e($s['title']) . '</div>';
+        if (!empty($s['at'])) $sigHtml .= '<div class="sig-date">' . $e($s['at']) . '</div>';
         $sigHtml .= '</td>';
     }
     $sigHtml .= '</tr></table>';
+    if (!empty($doc['evidence_note'])) $sigHtml .= '<div class="evidence-note">' . $e($doc['evidence_note']) . '</div>';
+    if (!empty($doc['simulation_label'])) $sigHtml .= '<div class="simulation-banner">' . $e($doc['simulation_label']) . '</div>';
 
     $watermark = $authorized ? '' : '<div class="watermark">DRAF</div>';
     $statusClass = $authorized ? 'status-ok' : 'status-draft';
@@ -1520,9 +1544,13 @@ function docPdfRender(array $doc, string $backUrl = ''): string {
     table.signatures { width: 100%; border-collapse: collapse; margin-top: 20px; page-break-inside: avoid; }
     table.signatures td { width: 33.33%; text-align: center; padding: 0 10px; vertical-align: top; }
     .sig-role { font-size: 9.5px; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: .4px; }
+    .evidence-heading { margin-top: 18px; font-size: 9px; font-weight: 700; color: #334155; }
     .sig-area { height: 58px; display: flex; flex-direction: column; align-items: center; justify-content: center; }
-    .sig-script { font-family: "Brush Script MT", "Segoe Script", cursive; font-size: 22px; color: #1e293b; line-height: 1; }
-    .sig-demo { font-size: 7.5px; color: #94a3b8; letter-spacing: .4px; margin-top: 2px; }
+    .sig-script { font-family: "Brush Script MT", "Segoe Script", cursive; font-size: 22px; color: #334155; line-height: 1; transform: rotate(-5deg); text-decoration: underline; text-decoration-color: #64748b; }
+    .sig-demo { font-size: 7px; color: #7c2d12; letter-spacing: .25px; margin-top: 4px; font-weight: 700; }
+    .sig-date { font-size: 7.5px; color: #64748b; margin-top: 3px; }
+    .evidence-note { margin-top: 8px; padding: 8px; border: 1px solid #b45309; background: #fff7ed; color: #7c2d12; font-size: 9px; }
+    .simulation-banner { margin-top: 5px; padding: 5px; border: 1px dashed #b45309; color: #7c2d12; font-weight: 800; text-align: center; font-size: 8px; }
     .sig-name { border-top: 1px solid #0f172a; padding-top: 4px; font-size: 10px; font-weight: 800; }
     .sig-title { font-size: 9px; color: #64748b; margin-top: 1px; }
     .doc-footer { margin-top: 16px; border-top: 1px solid #e2e8f0; padding-top: 6px; display: flex; justify-content: space-between; gap: 12px; font-size: 8px; color: #94a3b8; }

@@ -709,36 +709,9 @@ if ($canCreate && count($rejectedCandidates) > 0) {
 }
 
 $printId = (int)($_GET['print_id'] ?? 0);
-$printMemo = null;
 if ($printId > 0) {
-    require_once __DIR__ . '/../../includes/document_pdf.php';
-    $printDocumentUrl = 'index.php?page=documents/pdf&type=debit_memo&id=' . $printId . '&auto=1';
-    header('Location: ' . $printDocumentUrl);
+    header('Location: index.php?page=documents/pdf&type=debit_memo&id=' . $printId . (isset($_GET['auto']) ? '&auto=1' : ''));
     exit;
-}
-if ($printId > 0) {
-    $stmtPrint = $db->prepare("
-        SELECT dm.*, s.name AS supplier_name, s.code AS supplier_code, s.address AS supplier_address,
-               si.invoice_number AS linked_invoice_number, gr.gr_number AS linked_gr_number, po.po_number AS linked_po_number,
-               i.name AS item_name, i.code AS item_code, gri.qty_rejected, gri.notes AS qc_notes,
-               cu.full_name AS creator_name, ap.full_name AS approver_name, pu.full_name AS poster_name, vu.full_name AS voider_name,
-               qc.inspection_number, qc.result AS qc_result
-        FROM debit_memos dm
-        JOIN suppliers s ON dm.supplier_id = s.id
-        LEFT JOIN supplier_invoices si ON dm.supplier_invoice_id = si.id
-        LEFT JOIN goods_receipts gr ON dm.goods_receipt_id = gr.id
-        LEFT JOIN purchase_orders po ON gr.purchase_order_id = po.id
-        LEFT JOIN goods_receipt_items gri ON dm.goods_receipt_item_id = gri.id
-        LEFT JOIN items i ON gri.item_id = i.id
-        LEFT JOIN qc_inspections qc ON gri.qc_inspection_id = qc.id
-        LEFT JOIN users cu ON dm.created_by = cu.id
-        LEFT JOIN users ap ON dm.approved_by = ap.id
-        LEFT JOIN users pu ON dm.posted_by = pu.id
-        LEFT JOIN users vu ON dm.voided_by = vu.id
-        WHERE dm.id = :id
-    ");
-    $stmtPrint->execute([':id' => $printId]);
-    $printMemo = $stmtPrint->fetch(PDO::FETCH_ASSOC) ?: null;
 }
 
 $pageTitle = 'Retur Pemasok & Nota Debit (Debit Memo)';
@@ -758,31 +731,7 @@ include __DIR__ . '/../../includes/header.php';
 }
 </style>
 
-<?php if ($printMemo): ?>
-<div class="no-print" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-    <a href="index.php?page=expenditure_procurement/returns" class="btn btn-secondary" style="text-decoration:none; padding:8px 14px; border-radius:6px;">&larr; Kembali ke Daftar</a>
-    <button type="button" onclick="window.print()" class="btn btn-primary" style="background:#EE2726; color:#fff; border:none; padding:8px 16px; border-radius:6px; cursor:pointer; font-weight:600;">Cetak Nota Debit</button>
-</div>
-<div class="card dm-print-sheet" style="background:#fff; border:1px solid #cbd5e1; border-radius:8px; padding:28px; max-width:820px; margin:0 auto;">
-    <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #0f172a; padding-bottom:14px; margin-bottom:18px;">
-        <div>
-            <div style="font-size:18px; font-weight:800; color:#0f172a;">PT MAYORA INDAH TBK</div>
-            <div style="font-size:12px; color:#475569;">Sistem Informasi Akuntansi &bull; Siklus Pengeluaran</div>
-        </div>
-        <div style="text-align:right;">
-            <div style="font-size:16px; font-weight:800; color:#EE2726;">NOTA DEBIT (DEBIT MEMO)</div>
-            <div style="font-family:monospace; font-size:14px; font-weight:700;"><?= e($printMemo['memo_number']) ?></div>
-            <div style="font-size:12px; color:#475569;">Tanggal: <?= formatDate($printMemo['memo_date']) ?></div>
-        </div>
-    </div>
-
-    <?php if ($printMemo['status'] === 'cancelled'): ?>
-    <div style="background:#fef2f2; border:2px solid #dc2626; color:#b91c1c; padding:10px 14px; border-radius:6px; margin-bottom:16px; font-weight:700;">
-        DOKUMEN DIBATALKAN (VOID) &mdash; <?= e($printMemo['void_reason'] ?: '-') ?>
-    </div>
-    <?php endif; ?>
-
-    <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-bottom:18px; font-size:13px;">
+<div class="page-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 12px;">
         <div style="background:#f8fafc; padding:12px; border-radius:6px; border:1px solid #e2e8f0;">
             <div style="font-size:11px; text-transform:uppercase; color:#64748b; font-weight:700;">Kepada Pemasok / Vendor</div>
             <div style="font-weight:700; font-size:14px; margin-top:4px;"><?= e($printMemo['supplier_name']) ?></div>
@@ -837,8 +786,6 @@ include __DIR__ . '/../../includes/header.php';
         </div>
     </div>
 </div>
-<?php else: ?>
-
 <div class="page-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 12px;">
     <div>
         <h1 class="page-title" style="margin: 0; font-size: 22px; font-weight: 700;">Retur Pemasok &amp; Nota Debit (Debit Memo)</h1>
@@ -1009,7 +956,7 @@ include __DIR__ . '/../../includes/header.php';
                         <td style="padding: 10px 14px; text-align: center; white-space: nowrap;">
                             <div style="display:inline-flex; gap:4px; flex-wrap:wrap; justify-content:center;">
                                 <button type="button" onclick='openDetailModal(<?= json_encode($detailPayload, JSON_HEX_APOS | JSON_HEX_QUOT) ?>, <?= (int)$dm["id"] ?>)' style="background:#f1f5f9; color:#334155; border:1px solid #cbd5e1; padding:3px 8px; border-radius:4px; font-size:11px; cursor:pointer;">Detail</button>
-                                <a href="index.php?page=expenditure_procurement/returns&print_id=<?= (int)$dm['id'] ?>" target="_blank" style="background:#fff; color:#334155; border:1px solid #cbd5e1; padding:3px 8px; border-radius:4px; font-size:11px; text-decoration:none;">Cetak</a>
+                                <a href="index.php?page=documents/pdf&type=debit_memo&id=<?= (int)$dm['id'] ?>" target="_blank" style="background:#fff; color:#334155; border:1px solid #cbd5e1; padding:3px 8px; border-radius:4px; font-size:11px; text-decoration:none;">Cetak PDF</a>
                                 <?php if ($canApproveRow): ?>
                                     <form method="POST" action="index.php?page=expenditure_procurement/returns" onsubmit="return lockFormSubmit(this)" style="display:inline;">
                                         <?= csrfField() ?>
@@ -1290,5 +1237,4 @@ function escapeHtml(s) {
     return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 </script>
-<?php endif; ?>
 <?php include __DIR__ . '/../../includes/footer.php'; ?>

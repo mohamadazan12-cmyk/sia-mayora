@@ -17,10 +17,13 @@ if (!in_array($activeTab, ['pending', 'in_process', 'history'], true)) {
 }
 
 // Pemisahan tugas: hasil QC hanya boleh diisi/diputuskan oleh Petugas QC (dan Administrator).
-// Production Manager (ppic/produksi) hanya dapat memantau antrean dan mengubah informasi produksi (SPK),
-// tidak boleh menyetujui hasil QC-nya sendiri.
+// PPIC hanya boleh menambahkan keterangan pengajuan sendiri selama masih pending.
 $canEditQc = hasRole(['Administrator', 'admin', 'qc', 'Quality Control', 'Petugas QC']);
-$isProductionManager = hasRole(['ppic']) && !hasRole(['admin']);
+$isProductionManager = !$canEditQc && hasRole(['ppic']);
+$canAddSubmissionNote = static function (array $qc) use ($isProductionManager, $user): bool {
+    return $isProductionManager && $qc['ref_type'] === 'production' && $qc['result'] === 'pending'
+        && (int)$user['id'] > 0 && (int)$qc['created_by'] === (int)$user['id'];
+};
 
 require_once __DIR__ . '/../../services/qc_service.php';
 
@@ -29,14 +32,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     requireCsrf();
     $tabRedirect = 'index.php?page=production/qc_inspections&tab=' . urlencode($activeTab);
 
-    if (!$canEditQc) {
-        setFlash('error', 'Hanya Petugas QC (Quality Control) atau Administrator yang berwenang mengisi dan memutuskan hasil inspeksi mutu. Production Manager hanya dapat memantau antrean QC.');
+    $action = $_POST['action'] ?? '';
+    if (!$canEditQc && !($isProductionManager && $action === 'submission_note')) {
+        setFlash('error', 'Hanya Petugas QC atau Administrator yang boleh mengubah hasil inspeksi. PPIC hanya dapat menambahkan catatan pada pengajuan sendiri.');
         header('Location: ' . $tabRedirect);
         exit;
     }
 
-    $action = $_POST['action'] ?? '';
     $allowedResults = ['pending', 'pass', 'fail', 'conditional'];
+    $lockPending = static function (int $id) use ($db): array {
+        $db->beginTransaction();
+        $stmt = $db->prepare("SELECT * FROM qc_inspections WHERE id = ? AND ref_type = 'production' FOR UPDATE");
+        $stmt->execute([$id]);
+        $row = $stmt->fetch();
+        if (!$row || (int)$row['ref_id'] <= 0) throw new RuntimeException('Inspeksi produksi tidak ditemukan.');
+        if ($row['result'] !== 'pending') throw new RuntimeException('Inspeksi sudah final dan terkunci.');
+        return $row;
+    };
+
+    if ($action === 'submission_note') {
+        try {
+            $note = $_POST['submission_note'] ?? '';
+            if (array_diff(array_keys($_POST), ['csrf_token', 'action', 'qc_id', 'submission_note'])
+                || !is_string($note) || trim($note) === '' || strlen($note) > 2000) {
+                throw new RuntimeException('Isi hanya catatan pengajuan produksi (maksimal 2000 byte).');
+            }
+            $qcId = (int)($_POST['qc_id'] ?? 0);
+            $oldQc = $lockPending($qcId);
+            if (!$canAddSubmissionNote($oldQc)) {
+                throw new RuntimeException('Hanya PPIC pembuat pengajuan yang boleh menambah catatan.');
+            }
+            // Catatan juga dipakai QC; jangan mengganti rekomendasi atau data realisasi yang sudah ada.
+            $notes = ($oldQc['notes'] ?? '') . "\n[PPIC #" . (int)$user['id'] . '] ' . trim($note);
+            if (strlen($notes) > 65535) throw new RuntimeException('Catatan pengajuan terlalu panjang.');
+            $db->prepare('UPDATE qc_inspections SET notes = ?, updated_by = ?, updated_at = NOW() WHERE id = ?')
+                ->execute([$notes, $user['id'], $qcId]);
+            logAudit($user['id'], 'update', 'qc_inspections', $qcId, ['notes' => $oldQc['notes']], ['notes' => $notes]);
+            $db->commit();
+            setFlash('success', 'Catatan pengajuan produksi berhasil ditambahkan.');
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) $db->rollBack();
+            setFlash('error', $e->getMessage());
+        }
+        header('Location: ' . $tabRedirect);
+        exit;
+    }
 
     if ($action === 'create_qc') {
         $pdoId      = (int)($_POST['production_order_id'] ?? 0);
@@ -49,7 +89,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!in_array($qcResult, $allowedResults, true)) {
             $qcResult = 'pending';
         }
-        if ($pdoId <= 0 || $parameters === '' || $findings === '') {
+        if ($pdoId <= 0 || $parameters === '' || ($qcResult !== 'pending' && $findings === '')) {
             setFlash('error', 'Pilih Perintah Produksi (SPK), isi parameter uji lab, dan temuan pemeriksaan.');
             header('Location: ' . $tabRedirect);
             exit;
@@ -119,7 +159,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $notes = trim($_POST['notes'] ?? '');
         $inspDate = trim($_POST['inspection_date'] ?? '');
 
-        if ($qcId <= 0 || $parameters === '' || $findings === '') {
+        if ($qcId <= 0 || $parameters === '' || ($qcResult !== 'pending' && $findings === '')) {
             setFlash('error', 'Parameter pengujian dan temuan wajib diisi.');
             header('Location: ' . $tabRedirect);
             exit;
@@ -131,21 +171,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         try {
-            $stmtOld = $db->prepare("SELECT * FROM qc_inspections WHERE id = :id");
-            $stmtOld->execute([':id' => $qcId]);
-            $oldQc = $stmtOld->fetch();
-
-            if (!$oldQc) {
-                throw new Exception('Data inspeksi QC tidak ditemukan.');
-            }
-            if ($oldQc['result'] !== 'pending') {
-                throw new Exception("Inspeksi {$oldQc['inspection_number']} sudah final (" . strtoupper($oldQc['result']) . "). Hasil QC yang telah diputuskan terkunci dan tidak dapat diubah.");
-            }
+            $oldQc = $lockPending($qcId);
             if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $inspDate) || $inspDate > date('Y-m-d')) {
                 $inspDate = !empty($oldQc['inspection_date']) ? $oldQc['inspection_date'] : date('Y-m-d');
             }
-
-            $db->beginTransaction();
 
             $db->prepare("
                 UPDATE qc_inspections 
@@ -189,22 +218,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } elseif ($action === 'delete_qc') {
         $qcId = (int)($_POST['qc_id'] ?? 0);
         try {
-            $stmtOld = $db->prepare("SELECT * FROM qc_inspections WHERE id = :id");
-            $stmtOld->execute([':id' => $qcId]);
-            $oldQc = $stmtOld->fetch();
-
-            if (!$oldQc) {
-                throw new Exception('Data inspeksi QC tidak ditemukan.');
-            }
-            if ($oldQc['result'] !== 'pending') {
-                throw new Exception('Inspeksi QC yang sudah diputuskan tidak dapat dihapus.');
-            }
+            $oldQc = $lockPending($qcId);
             $references = function_exists('checkRecordReferences') ? checkRecordReferences('qc_inspections', $qcId) : [];
             if (!empty($references)) {
                 throw new Exception('Inspeksi QC masih direferensikan oleh: ' . implode(', ', $references) . '.');
             }
 
-            $db->beginTransaction();
             $db->prepare("DELETE FROM qc_inspections WHERE id = :id")->execute([':id' => $qcId]);
             logAudit($user['id'], 'delete', 'qc_inspections', $qcId, $oldQc, null);
             $db->commit();
@@ -476,9 +495,11 @@ include __DIR__ . '/../../includes/header.php';
                     Pengujian mutu berkala langsung di jalur mesin (suhu oven, kadar air adonan, kerapatan seal) saat proses pabrikasi berjalan
                 </div>
             </div>
+            <?php if ($canEditQc): ?>
             <button type="button" class="btn btn-sm btn-primary" onclick="openCreateQcModal();" style="background: #EE2726; border-color: #EE2726; font-size: 12px; font-weight: 700;">
                 + Uji Mutu In-Process Baru
             </button>
+            <?php endif; ?>
         </div>
         <div class="table-responsive">
             <table class="table" style="font-size: 12.5px; margin-bottom: 0;">
@@ -535,9 +556,11 @@ include __DIR__ . '/../../includes/header.php';
                                     <?php endif; ?>
                                 </td>
                                 <td style="padding: 10px 14px;" class="text-center">
+                                    <?php if ($canEditQc): ?>
                                     <button type="button" class="btn btn-sm btn-primary" onclick="openCreateQcModal(<?= $ab['id'] ?>);" style="background: #EE2726; border-color: #EE2726; font-size: 11px; padding: 3px 10px; font-weight: 700;">
                                         Uji In-Process
                                     </button>
+                                    <?php endif; ?>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
@@ -647,6 +670,9 @@ include __DIR__ . '/../../includes/header.php';
                                         style="font-size: 11px; padding: 3px 8px;">
                                         Edit
                                     </button>
+                                    <?php elseif ($canAddSubmissionNote($qc)): ?>
+                                    <button type="button" class="btn btn-sm btn-secondary btn-submission-note"
+                                        data-id="<?= (int)$qc['id'] ?>" data-num="<?= e($qc['inspection_number']) ?>">Catatan Pengajuan</button>
                                     <?php elseif ($qc['result'] !== 'pending'): ?>
                                     <span class="badge" title="Hasil QC sudah final dan terkunci" style="background:#f1f5f9;color:#475569;font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:4px;">TERKUNCI</span>
                                     <?php endif; ?>
@@ -668,6 +694,28 @@ include __DIR__ . '/../../includes/header.php';
         </div>
     <?php endif; ?>
 </div>
+
+<?php if ($isProductionManager): ?>
+<div class="modal modal-backdrop" id="modalSubmissionNote" style="display:none;">
+    <div class="modal-dialog"><div class="modal-content">
+        <form method="POST" id="formSubmissionNote">
+            <?= csrfField() ?>
+            <input type="hidden" name="action" value="submission_note">
+            <input type="hidden" name="qc_id">
+            <div class="modal-header"><h5 class="modal-title">Pengajuan <span id="submissionNum"></span></h5></div>
+            <div class="modal-body">
+                <label for="submissionNote">Tambahan informasi produksi (tidak mengubah hasil QC)</label>
+                <textarea class="form-control" id="submissionNote" name="submission_note" required maxlength="2000"></textarea>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="closeModal('modalSubmissionNote')">Batal</button>
+                <button type="submit" class="btn btn-primary">Tambah Catatan</button>
+            </div>
+        </form>
+    </div></div>
+</div>
+<?php endif; ?>
+<?php if ($canEditQc): ?>
 
 <!-- ======================================================== -->
 <!-- MODAL CREATE INSPEKSI QC (CENTERED OVERLAY)              -->
@@ -792,13 +840,13 @@ include __DIR__ . '/../../includes/header.php';
                     </div>
 
                     <div class="form-group mb-3">
-                        <label class="form-label required" style="font-weight: 700; font-size: 12.5px;">Temuan Analisis Lab</label>
-                        <input type="text" name="findings" id="editQcFindings" class="form-control" style="font-size: 12.5px;" required>
+                        <label class="form-label" for="editQcFindings">Temuan Analisis Lab (wajib untuk keputusan final)</label>
+                        <textarea name="findings" id="editQcFindings" class="form-control" rows="2"></textarea>
                     </div>
 
                     <div class="form-group mb-0">
                         <label class="form-label" style="font-weight: 700; font-size: 12.5px;">Catatan / Rekomendasi Rilis</label>
-                        <input type="text" name="notes" id="editQcNotes" class="form-control" style="font-size: 12.5px;">
+                        <textarea name="notes" id="editQcNotes" class="form-control" rows="2"></textarea>
                     </div>
                     <div style="margin-top:12px; font-size:11.5px; color:#64748b;">
                         Keputusan Pass/Fail/Rework bersifat final: data hasil QC akan terkunci dan tidak dapat diubah lagi setelah disimpan.
@@ -815,6 +863,9 @@ include __DIR__ . '/../../includes/header.php';
 </div>
 
 <!-- ======================================================== -->
+<?php endif; ?>
+
+<!-- MODAL DETAIL LAB QC - accessible to all roles -->
 <!-- MODAL DETAIL LAB QC (CENTERED OVERLAY)                   -->
 <!-- ======================================================== -->
 <div class="modal modal-backdrop" id="modalDetailQc" style="display:none;">
@@ -965,6 +1016,7 @@ function openEditQcModal(btn) {
     document.getElementById('editQcResult').value = btn.dataset.res || 'pending';
     document.getElementById('editQcParams').value = btn.dataset.params;
     document.getElementById('editQcFindings').value = btn.dataset.find;
+    document.getElementById('editQcFindings').required = false;
     document.getElementById('editQcNotes').value = btn.dataset.notes;
 
     const outLabel = document.getElementById('editQcOutput');
@@ -1064,6 +1116,24 @@ document.addEventListener('DOMContentLoaded', function() {
             populateDetailQcModal(this);
             openDetailQcModal();
         });
+    });
+
+    document.querySelectorAll('.btn-submission-note').forEach(function(btn) {
+        btn.addEventListener('click', function() {
+            const form = document.getElementById('formSubmissionNote');
+            form.reset();
+            form.elements.qc_id.value = btn.dataset.id;
+            document.getElementById('submissionNum').textContent = btn.dataset.num;
+            openModal('modalSubmissionNote');
+        });
+    });
+
+    document.querySelectorAll('#modalCreateQc, #modalEditQc').forEach(function(modal) {
+        const result = modal.querySelector('[name="result"]');
+        const findings = modal.querySelector('[name="findings"]');
+        function syncRequired() { findings.required = result.value !== 'pending'; }
+        result.addEventListener('change', syncRequired);
+        syncRequired();
     });
 
     // Edit QC buttons

@@ -71,6 +71,32 @@ class InventoryService {
         ];
     }
 
+    public static function validMaterialQuantity(float $qty): bool {
+        return is_finite($qty) && $qty >= 0.01 && abs($qty - round($qty, 2)) < 1e-9;
+    }
+
+    public static function requireMaterialWarehouse(PDO $db, int $warehouseId): void {
+        $stmt = $db->prepare("SELECT id FROM warehouses WHERE id = ? AND type = 'bahan_baku' AND is_active = 1 LOCK IN SHARE MODE");
+        $stmt->execute([$warehouseId]);
+        if (!$stmt->fetchColumn()) {
+            throw new RuntimeException('Gudang SPK bukan gudang bahan baku aktif. Koreksi gudang SPK sebelum memproses bahan.');
+        }
+    }
+
+    // Legacy receipts sometimes recorded gross initial quantity, including rejects.
+    // Match only a unique receipt line. Subtract the original excess even after partial issues.
+    private const MATERIAL_LOT_JOIN = "
+        JOIN goods_receipts gr ON gr.id = pb.goods_receipt_id
+        LEFT JOIN goods_receipt_items gri ON gri.id = COALESCE(pb.goods_receipt_item_id, (
+            SELECT IF(COUNT(*) = 1, MIN(old.id), NULL) FROM goods_receipt_items old
+            WHERE old.goods_receipt_id = pb.goods_receipt_id AND old.item_id = pb.item_id
+              AND old.batch_number = pb.batch_number AND old.expiry_date = pb.expiry_date
+        ))";
+    private const MATERIAL_LOT_QTY = "GREATEST(0, pb.current_qty - GREATEST(0, pb.initial_qty - COALESCE(gri.qty_accepted, pb.initial_qty)))";
+    private const MATERIAL_LOT_OK = "pb.status = 'passed' AND pb.expiry_date >= ?
+        AND gr.status IN ('accepted','partially_accepted') AND gr.warehouse_id = pb.warehouse_id
+        AND gri.goods_receipt_id = gr.id AND gri.item_id = pb.item_id AND gri.expiry_date = pb.expiry_date";
+
     /** Read usable stock by item and material warehouse, using the same rules as FEFO. */
     public static function materialAvailability(PDO $db, array $warehouseIds, string $date): array {
         $warehouseIds = array_values(array_unique(array_map('intval', $warehouseIds)));
@@ -80,38 +106,38 @@ class InventoryService {
             SELECT sb.item_id, sb.warehouse_id,
                    GREATEST(0, sb.qty_available - COALESCE(l.unusable, 0)) AS usable
             FROM stock_balances sb
+            JOIN warehouses w ON w.id = sb.warehouse_id AND w.type = 'bahan_baku' AND w.is_active = 1
             LEFT JOIN (
-                SELECT item_id, warehouse_id,
-                       SUM(CASE WHEN status = 'passed' AND expiry_date >= ? THEN 0 ELSE current_qty END) AS unusable
-                FROM product_batches
-                WHERE current_qty > 0 AND warehouse_id IN ({$placeholders})
-                  AND goods_receipt_id IS NOT NULL
-                GROUP BY item_id, warehouse_id
+                SELECT pb.item_id, pb.warehouse_id,
+                       SUM(CASE WHEN " . self::MATERIAL_LOT_OK . " THEN 0 ELSE " . self::MATERIAL_LOT_QTY . " END) AS unusable
+                FROM product_batches pb " . self::MATERIAL_LOT_JOIN . "
+                WHERE pb.current_qty > 0 AND pb.warehouse_id IN ({$placeholders})
+                GROUP BY pb.item_id, pb.warehouse_id
             ) l ON l.item_id = sb.item_id AND l.warehouse_id = sb.warehouse_id
             WHERE sb.warehouse_id IN ({$placeholders})
         ");
-        $stmt->execute(array_merge([$date], $warehouseIds, $warehouseIds));
+        $stmt->execute(array_merge([max($date, date('Y-m-d'))], $warehouseIds, $warehouseIds));
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
     /** Caller must keep the issue, stock movements and lot changes in one transaction. */
     public static function planMaterialIssue(PDO $db, int $itemId, int $warehouseId, float $qty, string $date, string $lot = ''): array {
         if (!$db->inTransaction()) throw new LogicException('Alokasi lot memerlukan transaksi.');
-        if (!is_finite($qty) || $qty < 0.01 || abs($qty - round($qty, 2)) > 0.000001) {
+        if (!self::validMaterialQuantity($qty)) {
             throw new InvalidArgumentException('Kuantitas pengeluaran harus positif dan maksimal dua angka desimal.');
         }
         $date = max($date, date('Y-m-d'));
+        self::requireMaterialWarehouse($db, $warehouseId);
         $balance = self::getBalanceForUpdate($itemId, $warehouseId, $db);
         $stmt = $db->prepare("
-            SELECT pb.id, pb.current_qty, pb.status, pb.expiry_date,
+            SELECT pb.id, " . self::MATERIAL_LOT_QTY . " AS current_qty,
+                   (" . self::MATERIAL_LOT_OK . ") AS eligible,
                    COALESCE(NULLIF(gri.batch_number, ''), pb.batch_number) AS lot_batch
-            FROM product_batches pb
-            LEFT JOIN goods_receipt_items gri ON gri.id = pb.goods_receipt_item_id
-            WHERE pb.item_id = :item AND pb.warehouse_id = :warehouse AND pb.current_qty > 0
-              AND pb.goods_receipt_id IS NOT NULL
+            FROM product_batches pb " . self::MATERIAL_LOT_JOIN . "
+            WHERE pb.item_id = ? AND pb.warehouse_id = ? AND pb.current_qty > 0
             ORDER BY pb.expiry_date, pb.id FOR UPDATE
         ");
-        $stmt->execute([':item' => $itemId, ':warehouse' => $warehouseId]);
+        $stmt->execute([$date, $itemId, $warehouseId]);
         $batches = $stmt->fetchAll(PDO::FETCH_ASSOC);
         $remaining = (int)round($qty * 100);
         $physical = (int)round($balance['qty_available'] * 100);
@@ -120,8 +146,9 @@ class InventoryService {
         $eligible = [];
         foreach ($batches as $batch) {
             $units = (int)round($batch['current_qty'] * 100);
+            if ($units <= 0) continue;
             $tracked += $units;
-            if ($batch['status'] !== 'passed' || $batch['expiry_date'] < $date) {
+            if (!$batch['eligible']) {
                 $unusable += $units;
             } elseif ($lot === '' || strcasecmp($batch['lot_batch'], $lot) === 0) {
                 $batch['units'] = $units;

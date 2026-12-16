@@ -39,7 +39,8 @@ $whereSql = implode(' AND ', $where);
 $stmtStock = $db->prepare("
     SELECT sb.*, i.name AS item_name, i.code AS item_code, c.type AS item_type, i.min_stock, i.cost_price AS buy_price,
            u.name AS unit_name, u.code AS unit_symbol,
-           w.name AS warehouse_name, w.code AS warehouse_code,
+           w.name AS warehouse_name, w.code AS warehouse_code, w.type AS warehouse_type,
+           w.is_active AS warehouse_active, i.is_active AS item_active,
            (sb.qty_available * i.cost_price) AS inventory_value
     FROM stock_balances sb
     JOIN items i ON sb.item_id = i.id
@@ -51,6 +52,18 @@ $stmtStock = $db->prepare("
 ");
 $stmtStock->execute($params);
 $stockBalances = $stmtStock->fetchAll();
+
+// Show the same issueable quantity as SPK without changing physical valuation.
+// Keep this check lightweight for pages displaying hundreds of rows.
+require_once __DIR__ . '/../../services/inventory_service.php';
+$usableForSpk = [];
+if (count($stockBalances) <= 150) {
+    $materialWarehouses = array_filter($stockBalances, static fn($row) =>
+        $row['warehouse_active'] && $row['warehouse_type'] === 'bahan_baku');
+    foreach (InventoryService::materialAvailability($db, array_column($materialWarehouses, 'warehouse_id'), date('Y-m-d')) as $stock) {
+        $usableForSpk[$stock['warehouse_id']][$stock['item_id']] = (float)$stock['usable'];
+    }
+}
 
 // Summary Totals
 $totalQty = 0.0;
@@ -202,8 +215,11 @@ include __DIR__ . '/../../includes/header.php';
                                 <td><?= e($sb['warehouse_name']) ?></td>
                                 <td><?= e($sb['unit_symbol'] ?: $sb['unit_name']) ?></td>
                                 <td class="text-right font-bold" style="color: <?= $isLow ? '#dc2626' : '#16a34a' ?>;">
-                                    <?= formatNumber((float)$sb['qty_available']) ?>
+                                    <?= formatNumber((float)$sb['qty_available'], 2) ?>
                                     <?= $isLow ? '⚠️' : '' ?>
+                                    <?php if (in_array($sb['item_type'], ['bahan_baku', 'packaging'], true)): ?>
+                                        <div class="text-muted" style="font-size:12px;white-space:nowrap;">Layak SPK: <?= formatNumber($sb['item_active'] ? ($usableForSpk[$sb['warehouse_id']][$sb['item_id']] ?? 0) : 0, 2) ?></div>
+                                    <?php endif; ?>
                                 </td>
                                 <td class="text-right text-muted"><?= formatNumber((float)$sb['min_stock']) ?></td>
                                 <td class="text-right"><?= formatRupiah((float)$sb['buy_price']) ?></td>

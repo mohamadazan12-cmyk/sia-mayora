@@ -27,10 +27,13 @@ if (!function_exists('resolveQcDecisionOutput')) {
      * milik SPK yang sama yang belum tertaut (otomatis ditautkan).
      */
     function resolveQcDecisionOutput(PDO $db, int $qcId, int $pdoId): ?array {
-        $stmt = $db->prepare("SELECT * FROM production_outputs WHERE qc_inspection_id = :qcid ORDER BY id DESC LIMIT 1");
+        $stmt = $db->prepare("SELECT * FROM production_outputs WHERE qc_inspection_id = :qcid ORDER BY id DESC LIMIT 1 FOR UPDATE");
         $stmt->execute([':qcid' => $qcId]);
         $out = $stmt->fetch(PDO::FETCH_ASSOC);
         if ($out) {
+            if ((int)$out['production_order_id'] !== $pdoId) {
+                throw new RuntimeException('Realisasi produksi tertaut bukan milik SPK ini.');
+            }
             return $out;
         }
 
@@ -40,7 +43,7 @@ if (!function_exists('resolveQcDecisionOutput')) {
               AND qc_inspection_id IS NULL
               AND status = 'pending_qc'
             ORDER BY id DESC
-            LIMIT 1
+            LIMIT 1 FOR UPDATE
         ");
         $stmt2->execute([':pdo_id' => $pdoId]);
         $out = $stmt2->fetch(PDO::FETCH_ASSOC);
@@ -82,7 +85,7 @@ if (!function_exists('applyQcDecisionToProduction')) {
         $stmtPdo->execute([':id' => $pdoId]);
         $pdo = $stmtPdo->fetch(PDO::FETCH_ASSOC);
         if (!$pdo) {
-            return;
+            throw new RuntimeException('SPK untuk inspeksi ini tidak ditemukan.');
         }
 
         // Realisasi produksi wajib ada agar stok/batch benar-benar terpengaruh
