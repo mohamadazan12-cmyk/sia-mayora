@@ -103,7 +103,8 @@ try {
         $html = docPdfRender($doc);
         fixtureCheck(strpos($html, '@page { size: A4') !== false, "{$type} A4 stylesheet");
         fixtureCheck(strpos($html, (string)$doc['number']) !== false, "{$type} document number");
-        fixtureCheck(strpos($html, 'Tanda Tangan Demo') === false, "{$type} no unsupported demo signature");
+        fixtureCheck(strpos($html, 'SIMULASI VISUAL') === false, "{$type} draft tidak menampilkan simulasi");
+        fixtureCheck(strpos($html, 'Tanda Tangan Demo') === false, "{$type} tidak ada string lama");
         fixtureCheck(strpos($html, 'DRAF') !== false, "{$type} draft watermark");
         fixtureCheck(count($doc['rows']) > 0, "{$type} detail rows");
     }
@@ -111,7 +112,8 @@ try {
     $testDb->exec("UPDATE payroll_approvals SET decided_by=3 WHERE id=1");
     $approvedSlip = docPdfBuild($testDb, 'payslip', 1);
     $approvedHtml = docPdfRender($approvedSlip);
-    fixtureCheck(strpos($approvedHtml, 'Tanda Tangan Demo') !== false, 'Approved payslip shows authorized demo signature');
+    fixtureCheck(strpos($approvedHtml, 'SIMULASI VISUAL') !== false, 'Approved payslip shows simulation label');
+    fixtureCheck(strpos($approvedHtml, 'Tanda Tangan Demo') === false, 'Approved payslip no old demo string');
     fixtureCheck(strpos($approvedHtml, 'DRAF') === false, 'Approved payslip has no draft watermark');
     $testDb->exec("UPDATE credit_notes SET status='draft' WHERE id=1");
     $draftCredit = docPdfRender(docPdfBuild($testDb, 'credit_note', 1));

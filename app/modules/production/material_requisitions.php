@@ -46,7 +46,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($pdoId <= 0) {
                 throw new Exception('Silakan pilih Perintah Kerja Produksi (SPK) yang valid.');
             }
-            $stmtPdo = $db->prepare("SELECT pdo.*, i.name AS product_name FROM production_orders pdo JOIN items i ON pdo.product_item_id = i.id WHERE pdo.id = ?");
+            $db->beginTransaction();
+            $stmtPdo = $db->prepare("SELECT pdo.*, i.name AS product_name FROM production_orders pdo JOIN items i ON pdo.product_item_id = i.id WHERE pdo.id = ? FOR UPDATE");
             $stmtPdo->execute([$pdoId]);
             $pdoRow = $stmtPdo->fetch(PDO::FETCH_ASSOC);
             if (!$pdoRow) {
@@ -67,13 +68,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new Exception("SPK {$pdoRow['po_number']} belum memiliki daftar bahan baku. Tambahkan rincian bahan melalui menu Pemakaian Bahan Baku.");
             }
 
-            $db->beginTransaction();
+            InventoryService::requireMaterialWarehouse($db, (int)$pdoRow['warehouse_material_id']);
+            $openMr = $db->prepare("SELECT id FROM material_requisitions WHERE production_order_id = ? AND status IN ('submitted','approved') LIMIT 1");
+            $openMr->execute([$pdoId]);
+            if ($openMr->fetchColumn()) {
+                throw new Exception('SPK sudah memiliki permintaan bahan terbuka.');
+            }
             $mrNumber = generateDocNumber('MR', 'material_requisitions', 'requisition_number');
             $stmtInsMr = $db->prepare("
                 INSERT INTO material_requisitions (requisition_number, production_order_id, warehouse_id, request_date, status, notes, requested_by, created_at, updated_at)
                 VALUES (?, ?, ?, CURDATE(), 'submitted', ?, ?, NOW(), NOW())
             ");
-            $stmtInsMr->execute([$mrNumber, $pdoId, $pdoRow['warehouse_material_id'] ?: 1, $mrNotes, $user['id']]);
+            $stmtInsMr->execute([$mrNumber, $pdoId, $pdoRow['warehouse_material_id'], $mrNotes, $user['id']]);
             $newMrId = (int)$db->lastInsertId();
 
             $stmtInsMri = $db->prepare("
@@ -84,6 +90,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $qtyReq = max(0, (float)$pm['qty_planned'] - (float)$pm['qty_actual']);
                 if ($qtyReq <= 0) {
                     $qtyReq = (float)$pm['qty_planned'];
+                }
+                if ($qtyReq > 0 && !InventoryService::validMaterialQuantity($qtyReq)) {
+                    throw new Exception('Kebutuhan SPK tidak sesuai presisi stok dua desimal; koreksi SPK sebelum mengajukan MR.');
                 }
                 if ($qtyReq > 0) {
                     $stmtInsMri->execute([$newMrId, $pm['item_id'], $pm['unit_id'] ?: $pm['item_unit_id'], $qtyReq, $pm['notes'] ?? null]);
@@ -130,7 +139,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $db->beginTransaction();
         try {
-            $stmtMr = $db->prepare("SELECT * FROM material_requisitions WHERE id = ? FOR UPDATE");
+            $stmtMr = $db->prepare("SELECT mr.*, pdo.warehouse_material_id AS order_warehouse_id FROM material_requisitions mr JOIN production_orders pdo ON pdo.id = mr.production_order_id WHERE mr.id = ? FOR UPDATE");
             $stmtMr->execute([$mrId]);
             $mr = $stmtMr->fetch(PDO::FETCH_ASSOC);
             if (!$mr || !in_array($mr['status'], ['submitted', 'approved'], true)) {
@@ -143,8 +152,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!$order || !in_array($order['status'], ['approved', 'waiting_material', 'in_progress'], true)) {
                 throw new Exception('Status SPK tidak valid untuk pengeluaran bahan.');
             }
+            if ((int)$mr['warehouse_id'] !== (int)$mr['order_warehouse_id']) {
+                throw new Exception('Gudang MR berbeda dari gudang SPK; koreksi permintaan sebelum diproses.');
+            }
             $mr['po_number'] = $order['po_number'];
             $whId = (int)$mr['warehouse_id'];
+            InventoryService::requireMaterialWarehouse($db, $whId);
             $stmtWh = $db->prepare("SELECT is_active FROM warehouses WHERE id = ?");
             $stmtWh->execute([$whId]);
             if (!(int)$stmtWh->fetchColumn()) {
@@ -172,7 +185,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $miId = (int)$db->lastInsertId();
 
             $totalMatCost = 0.0;
-            $stmtFindPm = $db->prepare("SELECT id FROM production_materials WHERE production_order_id = ? AND item_id = ? AND unit_id = ? ORDER BY id LIMIT 1 FOR UPDATE");
+            $stmtFindPm = $db->prepare("SELECT id FROM production_materials WHERE production_order_id = ? AND item_id = ? AND unit_id = ? AND qty_planned - qty_actual >= ? ORDER BY id LIMIT 1 FOR UPDATE");
             $stmtInsPm = $db->prepare("INSERT INTO production_materials (production_order_id, item_id, qty_planned, qty_actual, unit_id, notes)
                 VALUES (?, ?, ?, 0, ?, 'Ditambahkan saat pengeluaran MR')");
             $stmtUpdPm = $db->prepare("UPDATE production_materials SET qty_actual = qty_actual + ? WHERE id = ?");
@@ -186,13 +199,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $qty = (float)$mi['qty_requested'];
                 $stmtItem->execute([$itemId]);
                 $item = $stmtItem->fetch(PDO::FETCH_ASSOC);
-                if (!$item || !(int)$item['is_active'] || $qty <= 0 || (float)$mi['qty_issued'] !== 0.0) {
+                if (!$item || !(int)$item['is_active'] || !InventoryService::validMaterialQuantity($qty) || (float)$mi['qty_issued'] !== 0.0) {
                     $itemLabel = $item['name'] ?? "#{$itemId}";
                     throw new Exception("Bahan {$itemLabel} non-aktif atau memiliki kuantitas permintaan/pengeluaran yang tidak valid.");
                 }
                 $allocations = InventoryService::planMaterialIssue($db, $itemId, $whId, $qty, $issueDate);
 
-                $stmtFindPm->execute([$mr['production_order_id'], $itemId, $mi['unit_id']]);
+                $stmtFindPm->execute([$mr['production_order_id'], $itemId, $mi['unit_id'], $qty]);
                 $pmId = (int)$stmtFindPm->fetchColumn();
                 if ($pmId <= 0) {
                     $stmtInsPm->execute([$mr['production_order_id'], $itemId, $qty, $mi['unit_id']]);

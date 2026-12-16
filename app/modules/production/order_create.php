@@ -8,6 +8,7 @@
 $pageTitle = 'Buat Perintah Kerja Produksi (SPK)';
 $breadcrumbCategory = 'Produksi';
 
+require_once __DIR__ . '/../../services/inventory_service.php';
 $db = getDbConnection();
 $user = currentUser();
 $todayJakarta = date('Y-m-d');
@@ -42,23 +43,20 @@ $warehousesMat = $db->query("
     GROUP BY w.id
     ORDER BY total_stock DESC, w.name ASC
 ")->fetchAll(PDO::FETCH_ASSOC);
-if (empty($warehousesMat)) {
-    $warehousesMat = $db->query("SELECT * FROM warehouses WHERE is_active = 1 AND type <> 'wip' ORDER BY name ASC")->fetchAll(PDO::FETCH_ASSOC);
-}
 $warehousesOut = $db->query("
     SELECT w.*, COALESCE(SUM(sb.qty_available), 0) AS total_stock
     FROM warehouses w
     LEFT JOIN stock_balances sb ON sb.warehouse_id = w.id
-    WHERE w.type IN ('barang_jadi', 'umum') AND w.is_active = 1
+    WHERE w.type = 'barang_jadi' AND w.is_active = 1
     GROUP BY w.id
-    ORDER BY FIELD(w.type, 'barang_jadi', 'umum'), total_stock DESC, w.name ASC
+    ORDER BY total_stock DESC, w.name ASC
 ")->fetchAll(PDO::FETCH_ASSOC);
 $allMachines   = $db->query("SELECT * FROM machines ORDER BY FIELD(status, 'active', 'idle', 'maintenance', 'offline'), name ASC")->fetchAll(PDO::FETCH_ASSOC);
 
 $selectedProductId = (int)($_GET['product_id'] ?? ($_POST['product_item_id'] ?? 0));
 $targetQty         = parseDecimal($_GET['target_qty'] ?? ($_POST['target_qty'] ?? 1000));
-$materialWhId      = (int)($_GET['warehouse_material_id'] ?? ($_POST['warehouse_material_id'] ?? ($warehousesMat[0]['id'] ?? 1)));
-$selectedWhOutId   = (int)($_POST['warehouse_output_id'] ?? ($warehousesOut[0]['id'] ?? 1));
+$materialWhId      = (int)($_POST['warehouse_material_id'] ?? $_GET['warehouse_material_id'] ?? $warehousesMat[0]['id'] ?? 0);
+$selectedWhOutId   = (int)($_POST['warehouse_output_id'] ?? $warehousesOut[0]['id'] ?? 0);
 $machineIdVal      = (int)($_POST['machine_id'] ?? 0);
 $shiftVal          = trim($_POST['shift'] ?? ($_GET['shift'] ?? 'Shift 1 (07:00 - 15:00)'));
 $plannedStartVal   = trim($_POST['planned_start'] ?? $todayJakarta);
@@ -108,40 +106,13 @@ if ($editId > 0) {
     }
 }
 
-// Pastikan gudang SPK lama tetap tampil (walau tipenya bukan bahan_baku) agar tidak berubah diam-diam saat disimpan
-if ($isEdit && $existingOrder) {
-    $existsInList = false;
-    foreach ($warehousesMat as $w) {
-        if ((int)$w['id'] === $materialWhId) { $existsInList = true; break; }
-    }
-    if (!$existsInList) {
-        $stmtLegacyWh = $db->prepare("
-            SELECT w.*, COALESCE((SELECT SUM(qty_available) FROM stock_balances WHERE warehouse_id = w.id), 0) AS total_stock
-            FROM warehouses w WHERE w.id = :id
-        ");
-        $stmtLegacyWh->execute([':id' => $materialWhId]);
-        $legacyWh = $stmtLegacyWh->fetch(PDO::FETCH_ASSOC);
-        if ($legacyWh) { $warehousesMat[] = $legacyWh; }
-    }
-}
-
-$selectedWhIsRaw = false;
-foreach ($warehousesMat as $w) {
-    if ((int)$w['id'] === $materialWhId && ($w['type'] ?? '') === 'bahan_baku') {
-        $selectedWhIsRaw = true;
-        break;
-    }
-}
-
-// Peta stok seluruh gudang bahan baku per item (sumber tunggal: stock_balances)
-$rawWhIds = [];
-foreach ($warehousesMat as $w) {
-    if (($w['type'] ?? '') === 'bahan_baku') { $rawWhIds[] = (int)$w['id']; }
-}
+// Require explicit replacement of invalid legacy warehouses; never silently reroute stock.
+$rawWhIds = array_map('intval', array_column($warehousesMat, 'id'));
+$outputWhIds = array_map('intval', array_column($warehousesOut, 'id'));
+$selectedWhIsRaw = in_array($materialWhId, $rawWhIds, true);
 $stockMap = [];
 $stockTotalRaw = [];
 if (!empty($rawWhIds)) {
-    require_once __DIR__ . '/../../services/inventory_service.php';
     foreach (InventoryService::materialAvailability($db, $rawWhIds, $todayJakarta) as $rs) {
         $iid = (int)$rs['item_id'];
         $stockMap[$iid][(int)$rs['warehouse_id']] = (float)$rs['usable'];
@@ -232,7 +203,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_order'])) {
     $materialRows = [];
     foreach ($postedItemIds as $idx => $mItemId) {
         $mId  = (int)$mItemId;
-        $mQty = parseDecimal($postedQtys[$idx] ?? 0);
+        // HTML number inputs post decimal dots, never thousands separators.
+        $mQty = is_numeric($postedQtys[$idx] ?? null) ? (float)$postedQtys[$idx] : 0.0;
         $mNote = trim($postedMatNotes[$idx] ?? '');
         if ($mId > 0 || $mQty > 0) {
             $materialRows[] = [
@@ -252,11 +224,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_order'])) {
         $fieldErrors['target_qty'] = 'Target kuantitas produksi harus lebih besar dari 0.';
         $errors[] = $fieldErrors['target_qty'];
     }
-    $validMatWhIds = array_map(static function ($w) { return (int)$w['id']; }, $warehousesMat);
-    if ($whMatId <= 0 || $whOutId <= 0) {
+    if ($whMatId <= 0 || !in_array($whOutId, $outputWhIds, true)) {
         $fieldErrors['warehouses'] = 'Gudang asal bahan baku dan gudang tujuan barang jadi wajib ditentukan.';
         $errors[] = $fieldErrors['warehouses'];
-    } elseif (!in_array($whMatId, $validMatWhIds, true)) {
+    } elseif (!in_array($whMatId, $rawWhIds, true)) {
         $fieldErrors['warehouse_material_id'] = 'Gudang bahan baku yang dipilih tidak valid atau tidak aktif.';
         $errors[] = $fieldErrors['warehouse_material_id'];
     }
@@ -306,8 +277,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_order'])) {
             $errors[] = 'Terdapat baris bahan baku yang belum dipilih item-nya secara valid.';
             continue;
         }
-        if ($mQty <= 0) {
-            $errors[] = "Kuantitas kebutuhan untuk {$materialMap[$mId]['name']} harus lebih dari 0.";
+        if (!InventoryService::validMaterialQuantity($mQty)) {
+            $errors[] = "Kuantitas kebutuhan untuk {$materialMap[$mId]['name']} minimal 0,01 dan maksimal dua angka desimal.";
             continue;
         }
         $validMaterials[] = [
@@ -659,6 +630,7 @@ include __DIR__ . '/../../includes/header.php';
                             <div class="form-group">
                                 <label class="form-label required">Gudang Bahan Baku</label>
                                 <select name="warehouse_material_id" id="selectWhMat" class="form-control" required>
+                                    <?php if (!$selectedWhIsRaw): ?><option value="" selected disabled>Pilih gudang bahan baku aktif</option><?php endif; ?>
                                     <?php foreach ($warehousesMat as $w): ?>
                                         <option value="<?= (int)$w['id'] ?>" data-type="<?= e($w['type'] ?? '') ?>" <?= ($materialWhId === (int)$w['id']) ? 'selected' : '' ?>>
                                             <?= e($w['name']) ?> (<?= e($w['code']) ?>)<?= (($w['type'] ?? '') !== 'bahan_baku') ? ' - bukan gudang bahan baku' : '' ?>
@@ -677,6 +649,7 @@ include __DIR__ . '/../../includes/header.php';
                             <div class="form-group">
                                 <label class="form-label required">Gudang Barang Jadi</label>
                                 <select name="warehouse_output_id" class="form-control" required>
+                                    <?php if (!in_array($selectedWhOutId, $outputWhIds, true)): ?><option value="" selected disabled>Pilih gudang barang jadi aktif</option><?php endif; ?>
                                     <?php foreach ($warehousesOut as $w): ?>
                                         <option value="<?= (int)$w['id'] ?>" <?= ($selectedWhOutId === (int)$w['id']) ? 'selected' : '' ?>>
                                             <?= e($w['name']) ?> (<?= e($w['code']) ?>)
@@ -758,7 +731,7 @@ include __DIR__ . '/../../includes/header.php';
                                             <?php else: ?>-<?php endif; ?>
                                         </td>
                                         <td>
-                                            <input type="number" name="mat_qty[]" class="form-control mat-qty-input text-right" min="0.0001" step="any"
+                                            <input type="number" name="mat_qty[]" class="form-control mat-qty-input text-right" min="0.01" step="0.01"
                                                    value="<?= e((string)($mr['qty_planned'] ?? '')) ?>" placeholder="0" required>
                                         </td>
                                         <td>

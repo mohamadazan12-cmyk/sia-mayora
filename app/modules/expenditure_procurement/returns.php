@@ -1009,7 +1009,7 @@ include __DIR__ . '/../../includes/header.php';
                         <td style="padding: 10px 14px; text-align: center; white-space: nowrap;">
                             <div style="display:inline-flex; gap:4px; flex-wrap:wrap; justify-content:center;">
                                 <button type="button" onclick='openDetailModal(<?= json_encode($detailPayload, JSON_HEX_APOS | JSON_HEX_QUOT) ?>, <?= (int)$dm["id"] ?>)' style="background:#f1f5f9; color:#334155; border:1px solid #cbd5e1; padding:3px 8px; border-radius:4px; font-size:11px; cursor:pointer;">Detail</button>
-                                <a href="index.php?page=expenditure_procurement/returns&print_id=<?= (int)$dm['id'] ?>" target="_blank" style="background:#fff; color:#334155; border:1px solid #cbd5e1; padding:3px 8px; border-radius:4px; font-size:11px; text-decoration:none;">Cetak</a>
+                                <a href="index.php?page=documents/pdf&type=debit_memo&id=<?= (int)$dm['id'] ?>" target="_blank" style="background:#fff; color:#334155; border:1px solid #cbd5e1; padding:3px 8px; border-radius:4px; font-size:11px; text-decoration:none;">Cetak PDF</a>
                                 <?php if ($canApproveRow): ?>
                                     <form method="POST" action="index.php?page=expenditure_procurement/returns" onsubmit="return lockFormSubmit(this)" style="display:inline;">
                                         <?= csrfField() ?>

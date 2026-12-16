@@ -132,11 +132,12 @@ foreach ($sampleSource as $type => $src) {
     if (!$doc['authorized']) {
         t_ok(strpos($html, 'class="watermark"') !== false, "Watermark DRAF pada {$type}");
     }
-    // Label tanda tangan demo hanya boleh muncul untuk dokumen otoritatif
-    $hasDemo = strpos($html, 'Tanda Tangan Demo') !== false;
+    // Label simulasi visual harus muncul untuk dokumen otoritatif dengan signed > 0
+    $hasSimLabel = strpos($html, 'SIMULASI VISUAL — BUKAN TANDA TANGAN') !== false;
     $signedCount = 0;
     foreach ($doc['signatures'] as $s) { if (!empty($s['signed'])) $signedCount++; }
-    t_ok($hasDemo === ($signedCount > 0), "Label 'Tanda Tangan Demo' konsisten pada {$type}", 'signed=' . $signedCount);
+    t_ok($hasSimLabel === ($signedCount > 0), "Label simulasi visual konsisten pada {$type}", 'signed=' . $signedCount);
+    t_ok(strpos($html, 'Tanda Tangan Demo') === false, "String lama 'Tanda Tangan Demo' tidak muncul pada {$type}");
 }
 
 // XSS: nilai berbahaya harus ter-escape

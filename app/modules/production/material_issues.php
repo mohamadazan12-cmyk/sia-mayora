@@ -22,7 +22,8 @@ $openOrders = $db->query("
     FROM production_orders pdo 
     JOIN items i ON pdo.product_item_id = i.id 
     JOIN warehouses wm ON pdo.warehouse_material_id = wm.id
-    WHERE pdo.status IN ('approved', 'waiting_material', 'in_progress')
+    WHERE wm.type = 'bahan_baku' AND wm.is_active = 1
+      AND pdo.status IN ('approved', 'waiting_material', 'in_progress')
     ORDER BY pdo.id DESC
 ")->fetchAll();
 
@@ -45,6 +46,10 @@ if ($selectedPdoId > 0) {
     $stmtPdo->execute([':id' => $selectedPdoId]);
     $selectedPdo = $stmtPdo->fetch();
 
+    if ($selectedPdo && !in_array($selectedPdoId, array_map('intval', array_column($openOrders, 'id')), true)) {
+        $selectedPdo = null;
+        setFlash('error', 'Periksa status SPK dan gudang bahan baku aktif. Gudang karantina tidak dapat digunakan.');
+    }
     if ($selectedPdo) {
         $availableStock = array_column(
             InventoryService::materialAvailability($db, [(int)$selectedPdo['warehouse_material_id']], date('Y-m-d')),
@@ -150,20 +155,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
         $errors[] = 'Silakan pilih Perintah Produksi (SPK) yang valid.';
     } elseif (!in_array($selectedPdo['status'], ['approved', 'waiting_material', 'in_progress'], true)) {
         $errors[] = 'Status SPK tidak valid untuk pengeluaran bahan (harus Approved, Waiting Material, atau In Progress).';
-    } else {
-        $stmtWhAct = $db->prepare("SELECT is_active, name FROM warehouses WHERE id = :id");
-        $stmtWhAct->execute([':id' => $selectedPdo['warehouse_material_id']]);
-        $whAct = $stmtWhAct->fetch(PDO::FETCH_ASSOC);
-        if (!$whAct || !(int)$whAct['is_active']) {
-            $errors[] = 'Gudang asal bahan sedang berstatus non-aktif sehingga pengeluaran bahan tidak dapat diproses.';
-        }
     }
 
     $validIssues = [];
     foreach ($pmIds as $idx => $pmId) {
         $pmId = (int)$pmId;
         $itemId = (int)($itemIds[$idx] ?? 0);
-        $qty = round(parseDecimal($quantities[$idx] ?? 0), 4);
+        $inputQty = trim((string)($quantities[$idx] ?? ''));
+        $qty = is_numeric($inputQty) ? (float)$inputQty : parseDecimal($inputQty);
+        if ($qty > 0 && !InventoryService::validMaterialQuantity($qty)) {
+            $errors[] = 'Kuantitas pengeluaran harus minimal 0,01 dan maksimal dua angka desimal.';
+            continue;
+        }
         $lot = trim($lotBatches[$idx] ?? '');
 
         if ($itemId > 0 && $qty > 0) {
@@ -202,6 +205,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['submit_material_issue
                 throw new Exception('Status atau gudang bahan SPK berubah; muat ulang formulir.');
             }
             $whId = (int)$lockedOrder['warehouse_material_id'];
+            InventoryService::requireMaterialWarehouse($db, $whId);
             // Acquire stock locks in the same item order as MR issue and cancellation.
             $stockItemIds = array_unique(array_column($validIssues, 'item_id'));
             sort($stockItemIds, SORT_NUMERIC);
@@ -832,7 +836,7 @@ include __DIR__ . '/../../includes/header.php';
                                                 <input type="text" name="lot_batch[]" class="form-control" style="font-size: 12px;" placeholder="Otomatis (FEFO)">
                                             </td>
                                             <td style="padding: 10px 12px;">
-                                                <input type="text" name="qty_issue[]" class="form-control text-right" style="font-weight: 700; font-size: 13.5px; color: #0f172a;" value="<?= formatNumber($neededRemaining, 2) ?>">
+                                                <input type="text" name="qty_issue[]" class="form-control text-right" style="font-weight: 700; font-size: 13.5px; color: #0f172a;" value="<?= formatNumber($neededRemaining, $neededRemaining > 0 && !InventoryService::validMaterialQuantity($neededRemaining) ? 4 : 2) ?>">
                                             </td>
                                         </tr>
                                     <?php endforeach; ?>
