@@ -714,7 +714,10 @@ include __DIR__ . '/../../includes/header.php';
         </form>
     </div></div>
 </div>
-<?php elseif ($canEditQc): ?>
+<?php endif; ?>
+<?php if ($canEditQc): ?>
+
+<!-- ======================================================== -->
 <!-- MODAL CREATE INSPEKSI QC (CENTERED OVERLAY)              -->
 <!-- ======================================================== -->
 <div class="modal modal-backdrop" id="modalCreateQc" style="display:none;">
@@ -786,7 +789,6 @@ include __DIR__ . '/../../includes/header.php';
 </div>
 
 <!-- ======================================================== -->
-<?php if ($canEditQc): ?>
 <!-- MODAL EDIT INSPEKSI QC (CENTERED OVERLAY)                -->
 <!-- ======================================================== -->
 <div class="modal modal-backdrop" id="modalEditQc" style="display:none;">
@@ -908,8 +910,6 @@ include __DIR__ . '/../../includes/header.php';
 </div>
 
 <!-- ======================================================== -->
-<?php endif; ?>
-<?php if ($canEditQc): ?>
 <!-- MODAL STANDAR PARAMETER LAB (CENTERED OVERLAY)           -->
 <!-- ======================================================== -->
 <div class="modal modal-backdrop" id="modalStandardParams" style="display:none;">
@@ -963,7 +963,6 @@ include __DIR__ . '/../../includes/header.php';
         </div>
     </div>
 </div>
-<?php endif; ?>
 
 <script>
 function openCreateQcModal(pdoId) {

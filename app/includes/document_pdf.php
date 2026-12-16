@@ -1229,7 +1229,7 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
             ];
             $auth = docPdfIsAuthorized($row['status']);
             $doc['signatures'] = array_merge([
-                docPdfSigner('Pembuat Periode', docPdfUser($db, $row['created_by']), $auth, $row['created_at']),
+                docPdfSigner('Pembuat Periode', docPdfUser($db, $row['created_by']), false, $row['created_at']),
             ], docPdfPayrollSigners($db, $id, $auth));
             break;
         }
@@ -1401,6 +1401,7 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
         $ids = array_map(static function ($s) { return (int)($s['actor_id'] ?? 0); }, $doc['signatures']);
         if ($ids[0] > 0 && $ids[0] === $ids[1] && $ids[1] === $ids[2]) {
             $doc['evidence_note'] = 'Catatan historis: akun yang sama tercatat membuat, menyetujui, dan mem-posting nota. Tidak ada bukti persetujuan independen; cetakan ini tidak mengesahkannya.';
+            $doc['simulation_ink'] = true;
             $doc['simulation_label'] = 'SIMULASI VISUAL — BUKAN TANDA TANGAN';
             foreach ($doc['signatures'] as &$s) $s['signed'] = false;
             unset($s);
@@ -1469,9 +1470,9 @@ function docPdfRender(array $doc, string $backUrl = ''): string {
         $sigHtml .= '<td style="width:' . (100 / $cols) . '%;">';
         $sigHtml .= '<div class="sig-role">' . $e($s['role']) . '</div>';
         $sigHtml .= '<div class="sig-area">';
-        if (!empty($s['signed'])) {
+        if (!empty($s['signed']) || (!empty($doc['simulation_ink']) && !empty($s['actor_id']))) {
             $sigHtml .= '<div class="sig-script" aria-label="Tanda visual simulasi, bukan tanda tangan">' . $e($s['name']) . '</div>';
-            $sigHtml .= '<div class="sig-demo">SIMULASI VISUAL — BUKAN TANDA TANGAN</div>';
+            $sigHtml .= '<div class="sig-demo">' . (!empty($s['signed']) ? 'SIMULASI VISUAL — BUKAN TANDA TANGAN' : 'REKAMAN AKTOR — SIMULASI, BUKAN PERSETUJUAN INDEPENDEN') . '</div>';
         }
         $sigHtml .= '</div>';
         $sigHtml .= '<div class="sig-name">' . $e($s['name']) . '</div>';
