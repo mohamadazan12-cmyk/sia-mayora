@@ -276,7 +276,7 @@ include __DIR__ . '/../../includes/dashboard_header.php';
         </div>
 
         <!-- Shift Selector -->
-        <select class="px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-semibold text-gray-700 shadow-sm" onchange="window.location.href='index.php?page=dashboard/ppic&shift=' + encodeURIComponent(this.value);">
+        <select class="w-auto px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-semibold text-gray-700 shadow-sm" style="width: auto; min-width: 170px;" onchange="window.location.href='index.php?page=dashboard/ppic&shift=' + encodeURIComponent(this.value);">
             <option value="Shift 1 (07:00 - 15:00)" <?= $selectedShift === 'Shift 1 (07:00 - 15:00)' ? 'selected' : '' ?>>Shift 1 (07:00 - 15:00)</option>
             <option value="Shift 2 (15:00 - 23:00)" <?= $selectedShift === 'Shift 2 (15:00 - 23:00)' ? 'selected' : '' ?>>Shift 2 (15:00 - 23:00)</option>
             <option value="Shift 3 (23:00 - 07:00)" <?= $selectedShift === 'Shift 3 (23:00 - 07:00)' ? 'selected' : '' ?>>Shift 3 (23:00 - 07:00)</option>

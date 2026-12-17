@@ -141,6 +141,7 @@ include __DIR__ . '/../../includes/header.php';
         <div class="card">
             <div class="card-header"><h2 class="card-title">Pengajuan Terakhir</h2></div>
             <div class="card-body" style="padding:0;">
+                <div class="table-responsive">
                 <table class="table">
                     <thead><tr><th>Jenis</th><th>Tanggal</th><th>Status</th></tr></thead>
                     <tbody>
@@ -157,6 +158,7 @@ include __DIR__ . '/../../includes/header.php';
                         <?php endif; ?>
                     </tbody>
                 </table>
+                </div>
             </div>
         </div>
     </div>

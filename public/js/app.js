@@ -30,7 +30,7 @@
             el.classList.remove('active');
             el.classList.remove('show');
             el.style.display = 'none';
-            var allModals = document.querySelectorAll('.modal-backdrop, .modal');
+            var allModals = document.querySelectorAll('.modal-backdrop, .modal-overlay, .modal');
             var stillOpen = false;
             for (var i = 0; i < allModals.length; i++) {
                 var m = allModals[i];
@@ -59,7 +59,7 @@
 
         var closeBtn = e.target.closest('[data-modal-close], .modal-close, [data-dismiss="modal"]');
         if (closeBtn) {
-            var modal = closeBtn.closest('.modal-backdrop, .modal');
+            var modal = closeBtn.closest('.modal-backdrop, .modal-overlay, .modal');
             if (modal && modal.id !== 'modal-session-timeout' && modal.id !== 'sia-confirm-modal') {
                 e.preventDefault();
                 closeModal(modal);
@@ -69,7 +69,7 @@
 
         // Click on dark backdrop itself (outside dialog)
         if (
-            (e.target.classList.contains('modal-backdrop') || e.target.classList.contains('modal')) &&
+            (e.target.classList.contains('modal-backdrop') || e.target.classList.contains('modal-overlay') || e.target.classList.contains('modal')) &&
             e.target.id !== 'modal-session-timeout' &&
             e.target.id !== 'sia-confirm-modal' &&
             e.target.style.display !== 'none'
@@ -85,7 +85,7 @@
             if (confirmModal && confirmModal.style.display === 'flex') {
                 return; // handled by confirm modal handler
             }
-            var modals = document.querySelectorAll('.modal-backdrop, .modal');
+            var modals = document.querySelectorAll('.modal-backdrop, .modal-overlay, .modal');
             modals.forEach(function (m) {
                 if (m.id !== 'modal-session-timeout' && m.id !== 'sia-confirm-modal' && m.style.display && m.style.display !== 'none') {
                     closeModal(m);

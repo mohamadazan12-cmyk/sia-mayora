@@ -22,7 +22,7 @@ $currentPage = $_GET['page'] ?? 'dashboard';
     <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
     <!-- Tailwind CSS (with preflight disabled to prevent CSS conflicts with ERP standard forms/tables/buttons) -->
-    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
     <script>
       tailwind.config = {
         corePlugins: {
@@ -49,7 +49,7 @@ $currentPage = $_GET['page'] ?? 'dashboard';
     <!-- Chart.js for Executive & Operational Dashboards Visualizations -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <!-- Corporate CSS Stylesheet -->
-    <link rel="stylesheet" href="css/style.css?v=20261202">
+    <link rel="stylesheet" href="css/style.css?v=20261217">
 </head>
 <body>
 <div class="app">

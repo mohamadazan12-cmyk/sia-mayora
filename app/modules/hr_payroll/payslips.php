@@ -314,6 +314,7 @@ include __DIR__ . '/../../includes/header.php';
                         <div style="background:#f8fafc; padding:10px 15px; font-weight:bold; border-bottom:1px solid #e2e8f0; color:#0284c7;">
                             + Komponen Pendapatan (Earnings)
                         </div>
+                        <div class="table-responsive">
                         <table class="table" style="margin-bottom:0;">
                             <tbody>
                                 <?php foreach ($earningsComponents as $ec): ?>
@@ -335,6 +336,7 @@ include __DIR__ . '/../../includes/header.php';
                                 </tr>
                             </tfoot>
                         </table>
+                        </div>
                     </div>
 
                     <!-- Deductions -->
@@ -342,6 +344,7 @@ include __DIR__ . '/../../includes/header.php';
                         <div style="background:#f8fafc; padding:10px 15px; font-weight:bold; border-bottom:1px solid #e2e8f0; color:#dc2626;">
                             - Komponen Potongan (Deductions)
                         </div>
+                        <div class="table-responsive">
                         <table class="table" style="margin-bottom:0;">
                             <tbody>
                                 <?php if (empty($deductionsComponents)): ?>
@@ -369,6 +372,7 @@ include __DIR__ . '/../../includes/header.php';
                                 </tr>
                             </tfoot>
                         </table>
+                        </div>
                     </div>
                 </div>
 

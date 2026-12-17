@@ -138,9 +138,10 @@ include __DIR__ . '/../../includes/header.php';
                 <span>Lembur: <strong><?= (float)($record['approved_overtime_hours'] ?? 0) ?> jam</strong></span>
             </div>
 
-            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:20px;">
-                <div>
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap:20px;">
+                <div style="min-width:0;">
                     <div style="font-weight:700; margin-bottom:6px;">Penerimaan</div>
+                    <div class="table-responsive">
                     <table class="table">
                         <thead><tr><th>Komponen</th><th class="text-right">Jumlah (Rp)</th></tr></thead>
                         <tbody>
@@ -150,9 +151,11 @@ include __DIR__ . '/../../includes/header.php';
                             <tr style="font-weight:700;"><td>Gaji Bruto</td><td class="text-right"><?= formatRupiah((float)$record['total_earnings']) ?></td></tr>
                         </tbody>
                     </table>
+                    </div>
                 </div>
-                <div>
+                <div style="min-width:0;">
                     <div style="font-weight:700; margin-bottom:6px;">Potongan</div>
+                    <div class="table-responsive">
                     <table class="table">
                         <thead><tr><th>Komponen</th><th class="text-right">Jumlah (Rp)</th></tr></thead>
                         <tbody>
@@ -163,6 +166,7 @@ include __DIR__ . '/../../includes/header.php';
                             <tr style="font-weight:700; color:#16a34a;"><td>Gaji Bersih</td><td class="text-right"><?= formatRupiah((float)$record['net_salary']) ?></td></tr>
                         </tbody>
                     </table>
+                    </div>
                 </div>
             </div>
         </div>

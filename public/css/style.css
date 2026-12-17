@@ -317,8 +317,10 @@ svg {
  * ----------------------------------------------------------- */
 .content, .content-body {
     flex: 1;
+    min-width: 0;
     padding: 20px 22px;
     overflow-y: auto;
+    overflow-x: auto;
 }
 
 h1, .page-title {
@@ -359,6 +361,7 @@ h1, .page-title {
     border-radius: 8px;
     padding: 14px 15px;
     box-shadow: 0 1px 2px rgba(0,0,0,0.02);
+    min-width: 0;
 }
 
 .card.card-default {
@@ -523,7 +526,22 @@ h1, .page-title {
  * ----------------------------------------------------------- */
 .table-responsive {
     width: 100%;
+    max-width: 100%;
     overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.table-bordered th,
+.table-bordered td {
+    border: 1px solid #e2e8f0;
+}
+
+.table-striped tbody tr:nth-child(even) td {
+    background-color: #f8fafc;
+}
+
+.table-hover tbody tr:hover td {
+    background-color: #f1f5f9;
 }
 
 table, .table {
@@ -628,6 +646,8 @@ table tr:hover td, .table tr:hover td {
     text-decoration: none;
     transition: background 0.15s, border-color 0.15s;
     line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .btn:hover {
@@ -691,6 +711,8 @@ table tr:hover td, .table tr:hover td {
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .btn-ok { background: #10b981; color: #fff; border: none; }
@@ -703,6 +725,8 @@ table tr:hover td, .table tr:hover td {
     display: flex;
     gap: 6px;
     align-items: center;
+    flex-wrap: wrap;
+    white-space: normal;
 }
 
 .btn-outline {
@@ -852,6 +876,55 @@ label.required::after {
     margin-bottom: 14px;
 }
 
+.form-row {
+    display: flex;
+    flex-wrap: wrap;
+    margin-left: -8px;
+    margin-right: -8px;
+}
+.form-row > [class*="col-"] {
+    padding-left: 8px;
+    padding-right: 8px;
+    min-width: 0;
+    box-sizing: border-box;
+}
+.col-md-2, .col-md-3, .col-md-4, .col-md-5, .col-md-6, .col-md-8, .col-md-12,
+.col-sm-6, .col-sm-12, .col-lg-4, .col-lg-6, .col-lg-12 {
+    width: 100%;
+    box-sizing: border-box;
+}
+@media (min-width: 640px) {
+    .col-sm-6 { flex: 0 0 50%; max-width: 50%; }
+    .col-sm-12 { flex: 0 0 100%; max-width: 100%; }
+}
+@media (min-width: 768px) {
+    .col-md-2 { flex: 0 0 16.666667%; max-width: 16.666667%; }
+    .col-md-3 { flex: 0 0 25%; max-width: 25%; }
+    .col-md-4 { flex: 0 0 33.333333%; max-width: 33.333333%; }
+    .col-md-5 { flex: 0 0 41.666667%; max-width: 41.666667%; }
+    .col-md-6 { flex: 0 0 50%; max-width: 50%; }
+    .col-md-8 { flex: 0 0 66.666667%; max-width: 66.666667%; }
+    .col-md-12 { flex: 0 0 100%; max-width: 100%; }
+}
+@media (min-width: 1024px) {
+    .col-lg-4 { flex: 0 0 33.333333%; max-width: 33.333333%; }
+    .col-lg-6 { flex: 0 0 50%; max-width: 50%; }
+    .col-lg-12 { flex: 0 0 100%; max-width: 100%; }
+}
+
+.form-text {
+    display: block;
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.form-control-sm {
+    min-height: 30px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+}
+
 .form-label {
     display: block;
     font-size: 11.5px;
@@ -911,7 +984,8 @@ select, select.form-control {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
+    white-space: normal;
 }
 
 textarea.form-control, textarea {
@@ -1003,6 +1077,7 @@ textarea.form-control, textarea {
  * Modals & Dialogs (Centered, Overlay, Backdrop, Responsive)
  * ----------------------------------------------------------- */
 .modal-backdrop,
+.modal-overlay,
 .modal {
     display: none;
     position: fixed;
@@ -1022,9 +1097,12 @@ textarea.form-control, textarea {
 
 .modal-backdrop.active, 
 .modal-backdrop.show,
+.modal-overlay.active,
+.modal-overlay.show,
 .modal.active,
 .modal.show,
-.modal[style*="display: block"] {
+.modal[style*="display: block"],
+.modal-overlay[style*="display: block"] {
     display: flex !important;
 }
 
@@ -1033,6 +1111,7 @@ textarea.form-control, textarea {
     border-radius: 12px;
     width: 100%;
     max-width: 540px;
+    max-height: 92vh;
     box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.2), 0 10px 10px -5px rgba(0, 0, 0, 0.08);
     display: flex;
     flex-direction: column;
@@ -1315,18 +1394,32 @@ textarea.form-control, textarea {
 /* -------------------------------------------------------------
  * Print Mode Styling (@media print) 
  * ----------------------------------------------------------- */
+.print-only {
+    display: none !important;
+}
+
 @media print {
-    .side, .sidebar, .top, .top-navbar, .alert, .form-filter, .act-btns, .btn-outline, .btn, .modal-backdrop {
+    .print-only {
+        display: block !important;
+    }
+    .no-print, .side, .sidebar, .top, .top-navbar, .alert, .form-filter, .act-btns, .btn-outline, .btn, .modal-backdrop, .modal, .modal-overlay, footer {
         display: none !important;
+    }
+    .app, .app-container {
+        display: block !important;
+        min-height: 0 !important;
     }
     .main, .main-wrapper {
         margin-left: 0 !important;
         width: 100% !important;
         padding: 0 !important;
         background: #ffffff !important;
+        display: block !important;
+        overflow: visible !important;
     }
     .content, .content-body {
         padding: 0 !important;
+        overflow: visible !important;
     }
     .panel, .card {
         box-shadow: none !important;

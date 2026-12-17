@@ -732,61 +732,6 @@ include __DIR__ . '/../../includes/header.php';
 </style>
 
 <div class="page-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 12px;">
-        <div style="background:#f8fafc; padding:12px; border-radius:6px; border:1px solid #e2e8f0;">
-            <div style="font-size:11px; text-transform:uppercase; color:#64748b; font-weight:700;">Kepada Pemasok / Vendor</div>
-            <div style="font-weight:700; font-size:14px; margin-top:4px;"><?= e($printMemo['supplier_name']) ?></div>
-            <div style="color:#475569;">Kode: <?= e($printMemo['supplier_code']) ?></div>
-            <?php if (!empty($printMemo['supplier_address'])): ?>
-                <div style="color:#475569; margin-top:4px;"><?= e($printMemo['supplier_address']) ?></div>
-            <?php endif; ?>
-        </div>
-        <div style="background:#f8fafc; padding:12px; border-radius:6px; border:1px solid #e2e8f0;">
-            <div style="font-size:11px; text-transform:uppercase; color:#64748b; font-weight:700;">Referensi Transaksi</div>
-            <div style="margin-top:4px;">Faktur Pemasok: <strong><?= e($printMemo['linked_invoice_number'] ?: 'Umum / Saldo AP') ?></strong></div>
-            <div>No. GR: <strong><?= e($printMemo['linked_gr_number'] ?: '-') ?></strong> <?= !empty($printMemo['linked_po_number']) ? '(PO: ' . e($printMemo['linked_po_number']) . ')' : '' ?></div>
-            <div>No. QC: <strong><?= e($printMemo['inspection_number'] ?: '-') ?></strong></div>
-            <div>Status: <strong><?= strtoupper(e($printMemo['status'])) ?></strong></div>
-        </div>
-    </div>
-
-    <table style="width:100%; border-collapse:collapse; margin-bottom:18px; font-size:13px;">
-        <thead>
-            <tr style="background:#f1f5f9; border-top:1px solid #cbd5e1; border-bottom:1px solid #cbd5e1;">
-                <th style="padding:10px; text-align:left;">Uraian / Alasan Pemotongan Utang</th>
-                <th style="padding:10px; text-align:left;">Barang / Qty Reject</th>
-                <th style="padding:10px; text-align:right;">Nominal Klaim</th>
-            </tr>
-        </thead>
-        <tbody>
-            <tr style="border-bottom:1px solid #e2e8f0;">
-                <td style="padding:12px 10px;"><?= nl2br(e($printMemo['reason'])) ?></td>
-                <td style="padding:12px 10px;">
-                    <?= !empty($printMemo['item_name']) ? e($printMemo['item_name']) . ' (' . number_format((float)$printMemo['qty_rejected'], 0, ',', '.') . ' unit)' : '-' ?>
-                </td>
-                <td style="padding:12px 10px; text-align:right; font-weight:700; font-size:14px;">Rp <?= number_format((float)$printMemo['amount'], 0, ',', '.') ?></td>
-            </tr>
-        </tbody>
-    </table>
-
-    <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:16px; margin-top:28px; text-align:center; font-size:12px;">
-        <div>
-            <div style="color:#64748b;">Diajukan Oleh (Purchasing)</div>
-            <div style="height:48px;"></div>
-            <div style="border-top:1px solid #94a3b8; padding-top:4px; font-weight:600;"><?= e($printMemo['creator_name'] ?: '-') ?></div>
-        </div>
-        <div>
-            <div style="color:#64748b;">Disetujui Oleh (Manager)</div>
-            <div style="height:48px;"></div>
-            <div style="border-top:1px solid #94a3b8; padding-top:4px; font-weight:600;"><?= e($printMemo['approver_name'] ?: 'Menunggu Persetujuan') ?></div>
-        </div>
-        <div>
-            <div style="color:#64748b;">Diposting Oleh (Finance)</div>
-            <div style="height:48px;"></div>
-            <div style="border-top:1px solid #94a3b8; padding-top:4px; font-weight:600;"><?= e($printMemo['poster_name'] ?: 'Menunggu Posting') ?></div>
-        </div>
-    </div>
-</div>
-<div class="page-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 12px;">
     <div>
         <h1 class="page-title" style="margin: 0; font-size: 22px; font-weight: 700;">Retur Pemasok &amp; Nota Debit (Debit Memo)</h1>
         <div class="page-subtitle" style="color: #64748b; font-size: 13px; margin-top: 4px;">Siklus Pengeluaran &bull; Pengajuan Purchasing &rarr; Persetujuan Manager &rarr; Posting Jurnal Finance.</div>
