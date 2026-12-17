@@ -1285,14 +1285,16 @@ include __DIR__ . '/../../includes/header.php';
     <div class="signature-grid">
         <div class="sig-box">
             <div style="font-size: 11px; font-weight: 700; color: #64748b;">DIBUAT OLEH (PRODUKSI):</div>
-            <div style="height: 50px; display: flex; align-items: center; justify-content: center; font-weight: 700; color: #0f172a;">
+            <?= docPdfModuleSignatureBox((string)($activePdo['creator_name'] ?? ''), !empty($activePdo['creator_name']), 52) ?>
+            <div style="font-size: 11px; font-weight: 700; color: #0f172a; margin-bottom: 3px;">
                 <?= e($activePdo['creator_name'] ?? 'Supervisor Produksi') ?>
             </div>
             <div style="font-size: 11px; color: #64748b; border-top: 1px solid #cbd5e1; padding-top: 4px;">PPIC / Supervisor Produksi</div>
         </div>
         <div class="sig-box">
             <div style="font-size: 11px; font-weight: 700; color: #64748b;">DIPERIKSA &amp; DIAJUKAN OLEH (FINANCE):</div>
-            <div style="height: 50px; display: flex; align-items: center; justify-content: center; font-weight: 700; color: #0f172a;">
+            <?= docPdfModuleSignatureBox((string)($wfState['submitted_by_name'] ?? ''), !empty($wfState['submitted_by_name']), 52) ?>
+            <div style="font-size: 11px; font-weight: 700; color: #0f172a; margin-bottom: 3px;">
                 <?= $wfState['submitted_by_name'] ? e($wfState['submitted_by_name']) : '(Belum Diajukan)' ?>
             </div>
             <div style="font-size: 11px; color: #64748b; border-top: 1px solid #cbd5e1; padding-top: 4px;">
@@ -1301,7 +1303,8 @@ include __DIR__ . '/../../includes/header.php';
         </div>
         <div class="sig-box">
             <div style="font-size: 11px; font-weight: 700; color: #64748b;">DISETUJUI OLEH (MANAGER):</div>
-            <div style="height: 50px; display: flex; align-items: center; justify-content: center; font-weight: 700; color: <?= $wfState['state'] === 'approved' ? '#15803d' : ($wfState['state'] === 'rejected' ? '#b91c1c' : '#64748b') ?>;">
+            <?= docPdfModuleSignatureBox((string)($wfState['decided_by_name'] ?? ''), ($wfState['state'] ?? '') === 'approved', 52) ?>
+            <div style="font-size: 11px; font-weight: 700; margin-bottom: 3px; color: <?= $wfState['state'] === 'approved' ? '#15803d' : ($wfState['state'] === 'rejected' ? '#b91c1c' : '#64748b') ?>;">
                 <?php if ($wfState['state'] === 'approved'): ?>
                     ✓ <?= e($wfState['decided_by_name'] ?? 'Manager') ?>
                 <?php elseif ($wfState['state'] === 'rejected'): ?>

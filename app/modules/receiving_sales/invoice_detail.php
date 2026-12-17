@@ -279,7 +279,7 @@ include __DIR__ . '/../../includes/header.php';
         <div style="width:35%; text-align:center;">
             <div>Bogor, <?= formatDate($invoice['invoice_date']) ?></div>
             <div>Bagian Keuangan &amp; Piutang,</div>
-            <div style="height:70px;"></div>
+            <?= docPdfModuleSignatureBox((string)($invoice['creator_name'] ?? ''), docPdfIsAuthorized($invoice['status']), 70) ?>
             <div>( <?= e($invoice['creator_name'] ?: 'Finance Manager') ?> )</div>
         </div>
     </div>

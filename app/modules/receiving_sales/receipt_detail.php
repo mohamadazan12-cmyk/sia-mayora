@@ -225,12 +225,12 @@ include __DIR__ . '/../../includes/header.php';
     <div style="display:flex; justify-content:space-between; margin-top:40px; text-align:center; font-size:13px;">
         <div style="width:40%;">
             <div>Disetorkan Oleh (Pelanggan)</div>
-            <div style="height:70px;"></div>
+            <?= docPdfModuleSignatureBox('', false, 70) ?>
             <div>( ..................................... )</div>
         </div>
         <div style="width:40%;">
             <div>Diterima &amp; Diverifikasi Oleh (Kasir / Finance)</div>
-            <div style="height:70px;"></div>
+            <?= docPdfModuleSignatureBox((string)($receipt['verifier_name'] ?: $receipt['creator_name'] ?? ''), docPdfIsAuthorized($receipt['status']), 70) ?>
             <div>( <?= e($receipt['verifier_name'] ?: $receipt['creator_name']) ?> )</div>
         </div>
     </div>

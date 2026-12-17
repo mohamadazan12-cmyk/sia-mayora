@@ -1411,6 +1411,95 @@ function docPdfBuild(PDO $db, string $type, int $id): ?array {
 }
 
 /**
+ * SVG contoh tanda tangan simulasi untuk placeholder yang aktornya belum tercatat.
+ */
+function docPdfSampleSignatureSvg(int $width = 112, int $height = 30, string $stroke = '#64748b'): string {
+    $w = max(60, $width);
+    $h = max(20, $height);
+    $c = htmlspecialchars($stroke, ENT_QUOTES, 'UTF-8');
+    return '<svg class="sig-sample-svg" width="' . $w . '" height="' . $h . '" viewBox="0 0 140 38" aria-label="Tanda tangan contoh simulasi" style="display:block;margin:0 auto;">'
+        . '<path d="M12,28 C18,10 28,6 32,20 C35,29 26,32 24,24 C22,15 38,8 46,18 C50,23 48,28 54,23 C60,18 65,14 70,22 C74,28 82,16 92,19 C100,21 112,17 128,16" fill="none" stroke="' . $c . '" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'
+        . '<path d="M18,31 C45,27 88,25 124,24" fill="none" stroke="#94a3b8" stroke-width="1.1" stroke-linecap="round"/>'
+        . '</svg>';
+}
+
+/**
+ * Cek apakah nama aktor merupakan pelaku nyata yang tercatat (bukan placeholder kosong).
+ */
+function docPdfHasRecordedActorName(string $name, int $actorId = 1): bool {
+    $n = trim($name);
+    if ($n === '' || $actorId <= 0) return false;
+    $placeholders = [
+        'belum tercatat', 'nama tidak tersedia', '-', 'menunggu persetujuan',
+        'menunggu posting', 'finance manager', 'hr & payroll manager',
+    ];
+    $lower = strtolower($n);
+    if (in_array($lower, $placeholders, true)) return false;
+    if (strpos($n, '...') !== false) return false;
+    return true;
+}
+
+/**
+ * Render area visual tanda tangan simulasi untuk engine PDF A4.
+ * Mempertahankan tampilan otoritatif (termasuk sertifikat QC) dan mengisi
+ * placeholder yang kosong dengan tanda tangan simulasi atau contoh.
+ */
+function docPdfRenderSigArea(array $s, array $doc): string {
+    $e = function ($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); };
+    $name = trim((string)($s['name'] ?? ''));
+    $actorId = array_key_exists('actor_id', $s) ? (int)$s['actor_id'] : 1;
+    $hasActor = docPdfHasRecordedActorName($name, $actorId);
+
+    $html = '<div class="sig-area">';
+    if (!empty($s['signed'])) {
+        $html .= '<div class="sig-script" aria-label="Tanda visual simulasi, bukan tanda tangan">' . $e($s['name']) . '</div>';
+        $html .= '<div class="sig-demo">SIMULASI VISUAL — BUKAN TANDA TANGAN</div>';
+    } elseif (!empty($doc['simulation_ink']) && !empty($s['actor_id'])) {
+        $html .= '<div class="sig-script" aria-label="Tanda visual simulasi, bukan tanda tangan">' . $e($s['name']) . '</div>';
+        $html .= '<div class="sig-demo">REKAMAN AKTOR — SIMULASI, BUKAN PERSETUJUAN INDEPENDEN</div>';
+    } elseif ($hasActor) {
+        $html .= '<div class="sig-script sig-script-pending" aria-label="Tanda visual simulasi sesuai aktor tercatat">' . $e($name) . '</div>';
+        if (!empty($doc['evidence_note'])) {
+            $html .= '<div class="sig-demo">REKAMAN AKTOR — SIMULASI, BUKAN PERSETUJUAN INDEPENDEN</div>';
+        } elseif (!empty($doc['authorized'])) {
+            $html .= '<div class="sig-demo sig-demo-pending">Simulasi — Tercatat</div>';
+        } else {
+            $html .= '<div class="sig-demo sig-demo-pending">Simulasi — Belum Disahkan</div>';
+        }
+    } else {
+        $html .= docPdfSampleSignatureSvg();
+        $html .= '<div class="sig-demo sig-demo-pending">Simulasi — Belum Disahkan</div>';
+    }
+    $html .= '</div>';
+    return $html;
+}
+
+/**
+ * Render kotak tanda tangan simulasi inline untuk template cetak modul (.print-only).
+ */
+function docPdfModuleSignatureBox(string $actorName, bool $isAuthorized = true, int $height = 70, string $unrecordedLabel = 'Simulasi — Belum Disahkan'): string {
+    $e = function ($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); };
+    $name = trim($actorName);
+    $hasActor = docPdfHasRecordedActorName($name, 1);
+    $h = max(44, $height);
+
+    $html = '<div style="height:' . $h . 'px;display:flex;flex-direction:column;align-items:center;justify-content:center;">';
+    if ($hasActor) {
+        $inkColor = $isAuthorized ? '#334155' : '#475569';
+        $lineColor = $isAuthorized ? '#64748b' : '#94a3b8';
+        $labelColor = $isAuthorized ? '#7c2d12' : '#92400e';
+        $labelText = $isAuthorized ? 'SIMULASI VISUAL — BUKAN TANDA TANGAN' : $unrecordedLabel;
+        $html .= '<div style="font-family:\'Brush Script MT\',\'Segoe Script\',cursive;font-size:21px;color:' . $inkColor . ';line-height:1.05;transform:rotate(-5deg);text-decoration:underline;text-decoration-color:' . $lineColor . ';">' . $e($name) . '</div>';
+        $html .= '<div style="font-size:7.5px;color:' . $labelColor . ';letter-spacing:.25px;margin-top:4px;font-weight:700;">' . $e($labelText) . '</div>';
+    } else {
+        $html .= docPdfSampleSignatureSvg(104, 28, '#64748b');
+        $html .= '<div style="font-size:7.5px;color:#92400e;letter-spacing:.2px;margin-top:3px;font-weight:700;">' . $e($unrecordedLabel) . '</div>';
+    }
+    $html .= '</div>';
+    return $html;
+}
+
+/**
  * Render halaman PDF A4 lengkap (siap print / save as PDF).
  */
 function docPdfRender(array $doc, string $backUrl = ''): string {
@@ -1469,12 +1558,7 @@ function docPdfRender(array $doc, string $backUrl = ''): string {
     foreach ($sigs as $s) {
         $sigHtml .= '<td style="width:' . (100 / $cols) . '%;">';
         $sigHtml .= '<div class="sig-role">' . $e($s['role']) . '</div>';
-        $sigHtml .= '<div class="sig-area">';
-        if (!empty($s['signed']) || (!empty($doc['simulation_ink']) && !empty($s['actor_id']))) {
-            $sigHtml .= '<div class="sig-script" aria-label="Tanda visual simulasi, bukan tanda tangan">' . $e($s['name']) . '</div>';
-            $sigHtml .= '<div class="sig-demo">' . (!empty($s['signed']) ? 'SIMULASI VISUAL — BUKAN TANDA TANGAN' : 'REKAMAN AKTOR — SIMULASI, BUKAN PERSETUJUAN INDEPENDEN') . '</div>';
-        }
-        $sigHtml .= '</div>';
+        $sigHtml .= docPdfRenderSigArea($s, $doc);
         $sigHtml .= '<div class="sig-name">' . $e($s['name']) . '</div>';
         $sigHtml .= '<div class="sig-title">' . $e($s['title']) . '</div>';
         if (!empty($s['at'])) $sigHtml .= '<div class="sig-date">' . $e($s['at']) . '</div>';
@@ -1547,7 +1631,10 @@ function docPdfRender(array $doc, string $backUrl = ''): string {
     .evidence-heading { margin-top: 18px; font-size: 9px; font-weight: 700; color: #334155; }
     .sig-area { height: 58px; display: flex; flex-direction: column; align-items: center; justify-content: center; }
     .sig-script { font-family: "Brush Script MT", "Segoe Script", cursive; font-size: 22px; color: #334155; line-height: 1; transform: rotate(-5deg); text-decoration: underline; text-decoration-color: #64748b; }
+    .sig-script-pending { color: #475569; text-decoration-color: #94a3b8; }
     .sig-demo { font-size: 7px; color: #7c2d12; letter-spacing: .25px; margin-top: 4px; font-weight: 700; }
+    .sig-demo-pending { color: #92400e; }
+    .sig-sample-svg { display: block; margin: 0 auto; }
     .sig-date { font-size: 7.5px; color: #64748b; margin-top: 3px; }
     .evidence-note { margin-top: 8px; padding: 8px; border: 1px solid #b45309; background: #fff7ed; color: #7c2d12; font-size: 9px; }
     .simulation-banner { margin-top: 5px; padding: 5px; border: 1px dashed #b45309; color: #7c2d12; font-weight: 800; text-align: center; font-size: 8px; }

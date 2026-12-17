@@ -241,12 +241,12 @@ include __DIR__ . '/../../includes/header.php';
     <div style="display:flex; justify-content:space-between; text-align:center; font-size:12px; margin-top:40px;">
         <div style="width:35%;">
             <div>Bagian SDM &amp; Penggajian</div>
-            <div style="height:60px;"></div>
+            <?= docPdfModuleSignatureBox('', false, 60) ?>
             <div>( HR &amp; Payroll Manager )</div>
         </div>
         <div style="width:35%;">
             <div>Penerima Gaji (Karyawan)</div>
-            <div style="height:60px;"></div>
+            <?= docPdfModuleSignatureBox((string)($activeSlip['employee_name'] ?? ''), true, 60) ?>
             <div>( <?= e($activeSlip['employee_name']) ?> )</div>
         </div>
     </div>

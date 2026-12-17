@@ -349,17 +349,17 @@ include __DIR__ . '/../../includes/header.php';
     <div style="display:flex; justify-content:space-between; margin-top:50px; text-align:center; font-size:13px;">
         <div style="width:30%;">
             <div>Bagian Gudang</div>
-            <div style="height:70px;"></div>
+            <?= docPdfModuleSignatureBox((string)($user['full_name'] ?? ''), docPdfIsAuthorized($do['status']), 70) ?>
             <div>( <?= e($user['full_name']) ?> )</div>
         </div>
         <div style="width:30%;">
             <div>Supir / Pengangkut</div>
-            <div style="height:70px;"></div>
+            <?= docPdfModuleSignatureBox((string)($do['driver_name'] ?? ''), docPdfIsAuthorized($do['status']), 70) ?>
             <div>( <?= e($do['driver_name'] ?: '.....................') ?> )</div>
         </div>
         <div style="width:30%;">
             <div>Tanda Terima Pelanggan</div>
-            <div style="height:70px;"></div>
+            <?= docPdfModuleSignatureBox((string)($do['recipient_name'] ?? ''), ($do['status'] === 'delivered'), 70) ?>
             <div>( <?= e($do['recipient_name'] ?: '.....................') ?> )</div>
         </div>
     </div>
